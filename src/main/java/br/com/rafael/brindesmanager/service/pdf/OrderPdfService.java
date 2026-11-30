@@ -42,8 +42,7 @@ public class OrderPdfService {
             document.open();
 
             addHeader(document, order);
-            addOrderInfo(document, order);
-            addCustomerInfo(document, order);
+            addOrderDetails(document, order);
             addItemsTable(document, order);
             addTotals(document, order);
             addNotes(document, order);
@@ -77,50 +76,47 @@ public class OrderPdfService {
 
         Paragraph subtitle = new Paragraph("Pedido / Orçamento de Brindes", subtitleFont);
         subtitle.setAlignment(Element.ALIGN_CENTER);
-        subtitle.setSpacingAfter(20);
+        subtitle.setSpacingAfter(12);
         document.add(subtitle);
     }
 
-    private void addOrderInfo(Document document, CustomerOrder order) throws DocumentException {
-        Font sectionFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12);
+    private void addOrderDetails(Document document, CustomerOrder order) throws DocumentException {
+        Customer customer = order.getCustomer();
+        PdfPTable customerInfo = createInfoTable("Dados do Cliente");
+        addInfoRow(customerInfo, "Empresa", customer.getCompanyName());
+        addInfoRow(customerInfo, "Nome", customer.getName());
+        addInfoRow(customerInfo, "Endereço", formatCustomerAddress(customer));
+        addInfoRow(customerInfo, "Documento", customer.getDocument());
+        addInfoRow(customerInfo, "E-mail", customer.getEmail());
+        addInfoRow(customerInfo, "Telefone", customer.getPhone());
 
-        Paragraph section = new Paragraph("Dados do Pedido", sectionFont);
-        section.setSpacingBefore(10);
-        section.setSpacingAfter(8);
-        document.add(section);
+        PdfPTable orderInfo = createInfoTable("Dados do Pedido");
+        addInfoRow(orderInfo, "Código", order.getCode());
+        addInfoRow(orderInfo, "Status", order.getStatus().getDescription());
+        addInfoRow(orderInfo, "Data", order.getCreatedAt().format(DATE_TIME_FORMATTER));
+        addInfoRow(orderInfo, "Vendedor", order.getUser().getName());
 
-        PdfPTable table = new PdfPTable(2);
-        table.setWidthPercentage(100);
-        table.setWidths(new float[]{1, 2});
-
-        addInfoRow(table, "Código", order.getCode());
-        addInfoRow(table, "Status", order.getStatus().getDescription());
-        addInfoRow(table, "Data", order.getCreatedAt().format(DATE_TIME_FORMATTER));
-        addInfoRow(table, "Vendedor", order.getUser().getName());
-
-        document.add(table);
+        PdfPTable details = new PdfPTable(new float[]{3, 2});
+        details.setWidthPercentage(100);
+        PdfPCell customerColumn = new PdfPCell(customerInfo);
+        customerColumn.setBorder(Rectangle.NO_BORDER);
+        customerColumn.setPaddingRight(8);
+        details.addCell(customerColumn);
+        PdfPCell orderColumn = new PdfPCell(orderInfo);
+        orderColumn.setBorder(Rectangle.NO_BORDER);
+        details.addCell(orderColumn);
+        document.add(details);
     }
 
-    private void addCustomerInfo(Document document, CustomerOrder order) throws DocumentException {
-        Font sectionFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 12);
-
-        Paragraph section = new Paragraph("Dados do Cliente", sectionFont);
-        section.setSpacingBefore(16);
-        section.setSpacingAfter(8);
-        document.add(section);
-
+    private PdfPTable createInfoTable(String title) throws DocumentException {
         PdfPTable table = new PdfPTable(2);
-        table.setWidthPercentage(100);
-        table.setWidths(new float[]{1, 2});
-
-        addInfoRow(table, "Empresa", order.getCustomer().getCompanyName());
-        addInfoRow(table, "Nome", valueOrDash(order.getCustomer().getName()));
-        addInfoRow(table, "Endereço", formatCustomerAddress(order.getCustomer()));
-        addInfoRow(table, "Documento", valueOrDash(order.getCustomer().getDocument()));
-        addInfoRow(table, "E-mail", valueOrDash(order.getCustomer().getEmail()));
-        addInfoRow(table, "Telefone", valueOrDash(order.getCustomer().getPhone()));
-
-        document.add(table);
+        table.setWidths(new float[]{1, 3});
+        PdfPCell heading = new PdfPCell(new Phrase(title, FontFactory.getFont(FontFactory.HELVETICA_BOLD, 11)));
+        heading.setColspan(2);
+        heading.setBorder(Rectangle.NO_BORDER);
+        heading.setPaddingBottom(5);
+        table.addCell(heading);
+        return table;
     }
 
     private void addItemsTable(Document document, CustomerOrder order) throws DocumentException {
@@ -195,15 +191,15 @@ public class OrderPdfService {
     }
 
     private void addInfoRow(PdfPTable table, String label, String value) {
-        Font labelFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 10);
-        Font valueFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
+        Font labelFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 9);
+        Font valueFont = FontFactory.getFont(FontFactory.HELVETICA, 9);
 
         PdfPCell labelCell = new PdfPCell(new Phrase(label, labelFont));
-        labelCell.setPadding(6);
+        labelCell.setPadding(4);
         labelCell.setBackgroundColor(new Color(240, 240, 240));
 
         PdfPCell valueCell = new PdfPCell(new Phrase(valueOrDash(value), valueFont));
-        valueCell.setPadding(6);
+        valueCell.setPadding(4);
 
         table.addCell(labelCell);
         table.addCell(valueCell);
