@@ -232,7 +232,7 @@ public class OrderPdfService {
 
     private String formatCurrency(BigDecimal value) {
         if (value == null) {
-            return "-";
+            return "Pendente";
         }
 
         return NumberFormat.getCurrencyInstance(PT_BR).format(value);
