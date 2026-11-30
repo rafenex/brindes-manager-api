@@ -1,5 +1,6 @@
 package br.com.rafael.brindesmanager.controller;
 
+import br.com.rafael.brindesmanager.dto.request.CreateProductRequest;
 import br.com.rafael.brindesmanager.dto.request.ProductRequest;
 import br.com.rafael.brindesmanager.dto.response.ProductDropdownResponse;
 import br.com.rafael.brindesmanager.dto.response.ProductResponse;
@@ -20,7 +21,7 @@ public class ProductController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public ProductResponse create(@RequestBody @Valid ProductRequest request) {
+    public ProductResponse create(@RequestBody @Valid CreateProductRequest request) {
         return productService.create(request);
     }
 

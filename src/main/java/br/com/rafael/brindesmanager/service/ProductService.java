@@ -1,5 +1,6 @@
 package br.com.rafael.brindesmanager.service;
 
+import br.com.rafael.brindesmanager.dto.request.CreateProductRequest;
 import br.com.rafael.brindesmanager.dto.request.ProductRequest;
 import br.com.rafael.brindesmanager.dto.response.ProductDropdownResponse;
 import br.com.rafael.brindesmanager.dto.response.ProductResponse;
@@ -25,7 +26,7 @@ public class ProductService {
     private final CurrentUserService currentUserService;
 
     @Transactional
-    public ProductResponse create(ProductRequest request) {
+    public ProductResponse create(CreateProductRequest request) {
         Long companyId = currentUserService.getCurrentCompanyId();
 
         if (productRepository.existsByCompanyIdAndReferenceIgnoreCase(
@@ -35,8 +36,9 @@ public class ProductService {
             throw new BusinessException("Já existe um produto com essa referência");
         }
 
-        Category category =
-                categoryService.findActiveCategoryById(request.categoryId());
+        Category category = request.categoryId() == null
+                ? categoryService.createForProduct(request.newCategoryName())
+                : categoryService.findActiveCategoryById(request.categoryId());
 
         Product product = Product.builder()
                 .reference(request.reference())

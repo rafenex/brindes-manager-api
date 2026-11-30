@@ -6,6 +6,7 @@ import br.com.rafael.brindesmanager.dto.response.CategoryResponse;
 import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.entity.Category;
 import br.com.rafael.brindesmanager.exception.BusinessException;
+import br.com.rafael.brindesmanager.exception.CategoryNameConflictException;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.repository.CategoryRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
@@ -25,11 +26,24 @@ public class CategoryService {
 
     @Transactional
     public CategoryResponse create(CategoryRequest request) {
+        try {
+            return toResponse(createCategory(request));
+        } catch (CategoryNameConflictException ex) {
+            throw new BusinessException(ex.getMessage());
+        }
+    }
+
+    @Transactional
+    public Category createForProduct(String name) {
+        return createCategory(new CategoryRequest(name, null));
+    }
+
+    private Category createCategory(CategoryRequest request) {
         AppUser user = currentUserService.getCurrentUser();
         Long companyId = user.getCompany().getId();
 
-        if (categoryRepository.existsByCompanyIdAndNameIgnoreCase(companyId, request.name())) {
-            throw new BusinessException("Já existe uma categoria com esse nome");
+        if (categoryRepository.existsByNormalizedName(companyId, request.name(), 0)) {
+            throw new CategoryNameConflictException();
         }
 
         Category category = Category.builder()
@@ -38,9 +52,7 @@ public class CategoryService {
                 .company(user.getCompany())
                 .build();
 
-        Category savedCategory = categoryRepository.save(category);
-
-        return toResponse(savedCategory);
+        return categoryRepository.save(category);
     }
 
     @Transactional(readOnly = true)
@@ -67,14 +79,7 @@ public class CategoryService {
 
         Category category = findActiveCategoryById(id);
 
-        boolean nameChanged =
-                !category.getName().equalsIgnoreCase(request.name());
-
-        if (nameChanged &&
-                categoryRepository.existsByCompanyIdAndNameIgnoreCase(
-                        companyId,
-                        request.name()
-                )) {
+        if (categoryRepository.existsByNormalizedName(companyId, request.name(), id)) {
             throw new BusinessException("Já existe uma categoria com esse nome");
         }
 
