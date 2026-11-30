@@ -4,6 +4,8 @@ import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.entity.Company;
 import br.com.rafael.brindesmanager.entity.Customer;
 import br.com.rafael.brindesmanager.entity.CustomerOrder;
+import br.com.rafael.brindesmanager.entity.OrderItem;
+import br.com.rafael.brindesmanager.entity.Product;
 import br.com.rafael.brindesmanager.enums.OrderStatus;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.service.CustomerOrderService;
@@ -85,6 +87,18 @@ class OrderPdfServiceTest {
         customer.setComplement("<b>Manual</b>");
         String text = generatedText().replaceAll("\\s+", " ");
         assertThat(text).contains("Praça São João", "<b>Manual</b>", "CEP abc-12");
+    }
+
+    @Test
+    void displaysPendingPriceAndTotalsAlongsideKnownValues() throws Exception {
+        Product product = Product.builder().name("Caneca").reference("CAN").build();
+        order.addItem(OrderItem.builder().product(product).quantity(1).build());
+        order.addItem(OrderItem.builder().product(product).quantity(2)
+                .unitPrice(BigDecimal.TEN).totalPrice(BigDecimal.valueOf(20)).build());
+        order.setTotalAmount(null);
+
+        String text = generatedText().replaceAll("\\s+", " ");
+        assertThat(text).contains("Pendente Pendente", "Total: Pendente", "20,00");
     }
 
     @Test

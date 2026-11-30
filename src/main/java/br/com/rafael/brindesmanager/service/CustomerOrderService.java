@@ -45,7 +45,6 @@ public class CustomerOrderService {
                 .user(user)
                 .company(user.getCompany())
                 .notes(request.notes())
-                .totalAmount(BigDecimal.ZERO)
                 .build();
 
         return getCustomerOrderResponse(request, order, true);
@@ -176,15 +175,23 @@ public class CustomerOrderService {
             Integer quantity,
             BigDecimal unitPrice
     ) {
+        if (unitPrice == null) {
+            return null;
+        }
         return unitPrice.multiply(
                 BigDecimal.valueOf(quantity)
         );
     }
 
     private BigDecimal calculateOrderTotal(List<OrderItem> items) {
-        return items.stream()
-                .map(OrderItem::getTotalPrice)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal total = BigDecimal.ZERO;
+        for (OrderItem item : items) {
+            if (item.getTotalPrice() == null) {
+                return null;
+            }
+            total = total.add(item.getTotalPrice());
+        }
+        return total;
     }
 
     private String generateOrderCode() {

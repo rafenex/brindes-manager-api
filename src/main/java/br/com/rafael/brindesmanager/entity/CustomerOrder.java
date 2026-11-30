@@ -37,7 +37,7 @@ public class CustomerOrder {
     @Column(nullable = false, length = 30)
     private OrderStatus status;
 
-    @Column(nullable = false, precision = 12, scale = 2)
+    @Column(precision = 12, scale = 2)
     private BigDecimal totalAmount;
 
     @Column(length = 1000)
@@ -71,10 +71,6 @@ public class CustomerOrder {
 
         if (this.status == null) {
             this.status = OrderStatus.BUDGET;
-        }
-
-        if (this.totalAmount == null) {
-            this.totalAmount = BigDecimal.ZERO;
         }
     }
 
