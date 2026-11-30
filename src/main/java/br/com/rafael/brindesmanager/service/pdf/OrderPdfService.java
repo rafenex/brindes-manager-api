@@ -143,8 +143,8 @@ public class OrderPdfService {
         addHeaderCell(table, "Total");
 
         for (OrderItem item : order.getItems()) {
-            addBodyCell(table, item.getProduct().getReference());
-            addBodyCell(table, item.getProduct().getName());
+            addBodyCell(table, valueOrDash(item.getProduct().getReference()));
+            addBodyCell(table, valueOrDash(item.getProduct().getName()));
             addBodyCell(table, valueOrDash(item.getCustomDescription()));
             addBodyCell(table, String.valueOf(item.getQuantity()));
             addBodyCell(table, formatCurrency(item.getUnitPrice()));
@@ -223,7 +223,7 @@ public class OrderPdfService {
     private void addBodyCell(PdfPTable table, String value) {
         Font font = FontFactory.getFont(FontFactory.HELVETICA, 9);
 
-        PdfPCell cell = new PdfPCell(new Phrase(valueOrDash(value), font));
+        PdfPCell cell = new PdfPCell(new Phrase(value, font));
         cell.setPadding(5);
         cell.setVerticalAlignment(Element.ALIGN_MIDDLE);
 
@@ -232,7 +232,7 @@ public class OrderPdfService {
 
     private String formatCurrency(BigDecimal value) {
         if (value == null) {
-            return "Pendente";
+            return "";
         }
 
         return NumberFormat.getCurrencyInstance(PT_BR).format(value);

@@ -98,7 +98,8 @@ class OrderPdfServiceTest {
         order.setTotalAmount(null);
 
         String text = generatedText().replaceAll("\\s+", " ");
-        assertThat(text).contains("Pendente Pendente", "Total: Pendente", "20,00");
+        assertThat(text).contains("CAN Caneca - 1 CAN Caneca - 2", "10,00", "20,00", "Total:")
+                .doesNotContain("Pendente", "Total: -", "Total: R$");
     }
 
     @Test
