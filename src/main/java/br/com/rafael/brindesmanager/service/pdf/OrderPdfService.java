@@ -42,7 +42,7 @@ public class OrderPdfService {
             document.open();
 
             addHeader(document, order);
-            addOrderDetails(document, order);
+            addCustomerDetails(document, order.getCustomer());
             addItemsTable(document, order);
             addTotals(document, order);
             addNotes(document, order);
@@ -58,65 +58,77 @@ public class OrderPdfService {
 
     private void addHeader(Document document, CustomerOrder order) throws DocumentException, IOException {
         Company company = order.getCompany();
+        PdfPCell branding = new PdfPCell();
+        branding.setBorder(Rectangle.NO_BORDER);
+        branding.setPaddingRight(8);
         byte[] logo = company.getLogo();
         if (logo != null && logo.length > 0) {
             Image logoImage = Image.getInstance(logo);
             logoImage.scaleToFit(120, 60);
             logoImage.setSpacingAfter(8);
-            logoImage.setAlignment(Element.ALIGN_CENTER);
-            document.add(logoImage);
+            logoImage.setAlignment(Element.ALIGN_LEFT);
+            branding.addElement(logoImage);
         }
 
         Font titleFont = FontFactory.getFont(FontFactory.HELVETICA_BOLD, 18);
         Font subtitleFont = FontFactory.getFont(FontFactory.HELVETICA, 10);
 
         Paragraph title = new Paragraph(company.getName(), titleFont);
-        title.setAlignment(Element.ALIGN_CENTER);
-        document.add(title);
+        branding.addElement(title);
 
         Paragraph subtitle = new Paragraph("Pedido / Orçamento de Brindes", subtitleFont);
-        subtitle.setAlignment(Element.ALIGN_CENTER);
-        subtitle.setSpacingAfter(12);
-        document.add(subtitle);
+        branding.addElement(subtitle);
+
+        PdfPTable orderInfo = createInfoTable();
+        if (company.getPhone() != null && !company.getPhone().isBlank()) {
+            addInfoRow(orderInfo, "Telefone", company.getPhone());
+        }
+        addInfoRow(orderInfo, "Vendedor", order.getUser().getName());
+        addInfoRow(orderInfo, "Data", order.getCreatedAt().format(DATE_TIME_FORMATTER));
+        addInfoRow(orderInfo, "Código", order.getCode());
+        addInfoRow(orderInfo, "Status", order.getStatus().getDescription());
+
+        PdfPTable header = new PdfPTable(2);
+        header.setWidthPercentage(100);
+        header.setSpacingAfter(10);
+        header.addCell(branding);
+        header.addCell(infoColumn(orderInfo));
+        document.add(header);
     }
 
-    private void addOrderDetails(Document document, CustomerOrder order) throws DocumentException {
-        Customer customer = order.getCustomer();
-        PdfPTable customerInfo = createInfoTable("Dados do Cliente");
+    private void addCustomerDetails(Document document, Customer customer) throws DocumentException {
+        PdfPTable customerInfo = createInfoTable();
         addInfoRow(customerInfo, "Empresa", customer.getCompanyName());
         addInfoRow(customerInfo, "Nome", customer.getName());
         addInfoRow(customerInfo, "Endereço", formatCustomerAddress(customer));
-        addInfoRow(customerInfo, "Documento", customer.getDocument());
-        addInfoRow(customerInfo, "E-mail", customer.getEmail());
-        addInfoRow(customerInfo, "Telefone", customer.getPhone());
-
-        PdfPTable orderInfo = createInfoTable("Dados do Pedido");
-        addInfoRow(orderInfo, "Código", order.getCode());
-        addInfoRow(orderInfo, "Status", order.getStatus().getDescription());
-        addInfoRow(orderInfo, "Data", order.getCreatedAt().format(DATE_TIME_FORMATTER));
-        addInfoRow(orderInfo, "Vendedor", order.getUser().getName());
+        PdfPTable contactInfo = createInfoTable();
+        addInfoRow(contactInfo, "Documento", customer.getDocument());
+        addInfoRow(contactInfo, "E-mail", customer.getEmail());
+        addInfoRow(contactInfo, "Telefone", customer.getPhone());
 
         PdfPTable details = new PdfPTable(new float[]{3, 2});
         details.setWidthPercentage(100);
-        PdfPCell customerColumn = new PdfPCell(customerInfo);
-        customerColumn.setBorder(Rectangle.NO_BORDER);
-        customerColumn.setPaddingRight(8);
-        details.addCell(customerColumn);
-        PdfPCell orderColumn = new PdfPCell(orderInfo);
-        orderColumn.setBorder(Rectangle.NO_BORDER);
-        details.addCell(orderColumn);
-        document.add(details);
-    }
-
-    private PdfPTable createInfoTable(String title) throws DocumentException {
-        PdfPTable table = new PdfPTable(2);
-        table.setWidths(new float[]{1, 3});
-        PdfPCell heading = new PdfPCell(new Phrase(title, FontFactory.getFont(FontFactory.HELVETICA_BOLD, 11)));
+        PdfPCell heading = new PdfPCell(new Phrase("Dados do Cliente",
+                FontFactory.getFont(FontFactory.HELVETICA_BOLD, 11)));
         heading.setColspan(2);
         heading.setBorder(Rectangle.NO_BORDER);
         heading.setPaddingBottom(5);
-        table.addCell(heading);
-        return table;
+        details.addCell(heading);
+        PdfPCell customerColumn = infoColumn(customerInfo);
+        customerColumn.setPaddingRight(8);
+        details.addCell(customerColumn);
+        details.addCell(infoColumn(contactInfo));
+        document.add(details);
+    }
+
+    private PdfPTable createInfoTable() {
+        return new PdfPTable(new float[]{1.2f, 3});
+    }
+
+    private PdfPCell infoColumn(PdfPTable table) {
+        PdfPCell cell = new PdfPCell(table);
+        cell.setBorder(Rectangle.NO_BORDER);
+        return cell;
     }
 
     private void addItemsTable(Document document, CustomerOrder order) throws DocumentException {

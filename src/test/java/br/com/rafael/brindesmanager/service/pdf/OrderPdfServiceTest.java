@@ -52,6 +52,30 @@ class OrderPdfServiceTest {
     }
 
     @Test
+    void presentsCompanyAndCustomerPhonesInTheirOwnSections() throws Exception {
+        order.getCompany().setPhone("11 3333-4444");
+        customer.setPhone("21 5555-6666");
+        customer.setName("Comprador");
+        customer.setEmail("comprador@example.test");
+        customer.setDocument("123456789");
+
+        String text = generatedText().replaceAll("\\s+", " ");
+        assertThat(text).containsSubsequence("11 3333-4444", "Dados do Cliente",
+                "21 5555-6666", "Ref.")
+                .contains("Vendedor", "14/11/2026 10:00", "PED-8", "Comprador",
+                        "comprador@example.test", "123456789")
+                .doesNotContain("Dados do Pedido");
+    }
+
+    @Test
+    void keepsCompanyIdentificationWithoutLogoOrPhone() throws Exception {
+        String text = generatedText().replaceAll("\\s+", " ");
+        assertThat(text.substring(0, text.indexOf("Dados do Cliente")))
+                .contains("Empresa", "Vendedor", "14/11/2026 10:00", "PED-8")
+                .doesNotContain("Telefone");
+    }
+
+    @Test
     void generatedPdfUsesAllSevenFieldsAndPreservesOrderPresentation() throws Exception {
         customer.setPostalCode("01001000"); customer.setStreet("Rua X"); customer.setNumber("12");
         customer.setComplement("Sala 2"); customer.setNeighborhood("Centro");
@@ -76,7 +100,7 @@ class OrderPdfServiceTest {
     @Test
     void emptyAddressUsesExistingPlaceholderWithoutRecoveringAnyLegacyText() throws Exception {
         String text = generatedText().replaceAll("\\s+", " ");
-        assertThat(text).contains("Endereço - Documento");
+        assertThat(text).contains("Endereço -", "Documento -");
         assertThat(text).doesNotContain("CEP ", "—", "null");
     }
 
