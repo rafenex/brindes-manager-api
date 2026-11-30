@@ -55,13 +55,24 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(DataIntegrityViolationException.class)
     public ResponseEntity<ApiErrorResponse> handleDataIntegrity(DataIntegrityViolationException ex) {
         for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
-            if (cause instanceof org.hibernate.exception.ConstraintViolationException violation
-                    && ("uk_app_users_email_upper".equals(violation.getConstraintName())
-                    || "app_users_email_key".equals(violation.getConstraintName()))) {
-                return handleBusiness(new BusinessException("Já existe um usuário com esse e-mail"));
+            if (cause instanceof org.hibernate.exception.ConstraintViolationException violation) {
+                String constraint = violation.getConstraintName();
+                if ("uk_categories_company_normalized_name".equals(constraint)) {
+                    return handleCategoryNameConflict(new CategoryNameConflictException());
+                }
+                if ("uk_app_users_email_upper".equals(constraint) || "app_users_email_key".equals(constraint)) {
+                    return handleBusiness(new BusinessException("Já existe um usuário com esse e-mail"));
+                }
             }
         }
         throw ex;
+    }
+
+    @ExceptionHandler(CategoryNameConflictException.class)
+    public ResponseEntity<ApiErrorResponse> handleCategoryNameConflict(CategoryNameConflictException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiErrorResponse(
+                LocalDateTime.now(), HttpStatus.CONFLICT.value(), "Conflict", List.of(ex.getMessage())
+        ));
     }
 
     @ExceptionHandler(BusinessException.class)
