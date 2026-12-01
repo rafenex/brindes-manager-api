@@ -7,12 +7,18 @@ import java.math.BigDecimal;
 import java.util.List;
 
 public record CreateCustomerOrderRequest(
-        @NotNull Long customerId,
+        Long customerId,
+        @Valid CustomerRequest customerDraft,
         @Size(max = 1000) String notes,
         @NotEmpty List<@NotNull @Valid Item> items,
         List<@NotNull @Valid ProductDraft> productDrafts,
         List<@NotNull @Valid CategoryDraft> categoryDrafts
 ) {
+    @AssertTrue(message = "Selecione um cliente existente ou confirme um novo cliente")
+    public boolean isCustomerSelectionValid() {
+        return (customerId == null) != (customerDraft == null);
+    }
+
     public CreateCustomerOrderRequest {
         productDrafts = productDrafts == null ? List.of() : productDrafts;
         categoryDrafts = categoryDrafts == null ? List.of() : categoryDrafts;

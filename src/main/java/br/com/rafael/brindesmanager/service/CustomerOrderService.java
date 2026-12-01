@@ -47,10 +47,9 @@ public class CustomerOrderService {
     public CustomerOrderResponse create(CreateCustomerOrderRequest request) {
         AppUser user = currentUserService.getCurrentUser();
 
-        Customer customer =
-                customerService.findActiveCustomerByIdAndCurrentUser(
-                        request.customerId()
-                );
+        Customer customer = request.customerDraft() != null
+                ? customerService.createCustomer(request.customerDraft())
+                : customerService.findActiveCustomerByIdAndCurrentUser(request.customerId());
 
         CustomerOrder order = CustomerOrder.builder()
                 .code(generateOrderCode())

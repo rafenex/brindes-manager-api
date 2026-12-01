@@ -36,6 +36,42 @@ class OrderCatalogIntegrationTest {
     }
 
     @Test
+    void savesDraftCustomerWithCatalogAndRollsBackWhenLaterCatalogWriteFails() {
+        var fixture = fixture();
+        var draft = Map.of("companyName", "Cliente do pedido", "postalCode", "01001-000");
+        var body = Map.of("customerDraft", draft, "items", List.of(item("p1"), item("p2")),
+                "productDrafts", List.of(product("p1", "SAME"), product("p2", "same")),
+                "categoryDrafts", List.of(Map.of("key", "c", "name", "Categoria nova")));
+        assertThat(call(fixture.token(), HttpMethod.POST, "/api/orders", body).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(count("customers", fixture)).isEqualTo(1);
+        for (String table : List.of("products", "categories", "customer_orders")) {
+            assertThat(count(table, fixture)).isZero();
+        }
+
+        var valid = new java.util.HashMap<String, Object>(body);
+        valid.put("productDrafts", List.of(product("p1", "FIRST"), product("p2", "SECOND")));
+        valid.put("customerId", fixture.customer());
+        assertThat(call(fixture.token(), HttpMethod.POST, "/api/orders", valid).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        valid.remove("customerId");
+        valid.put("customerDraft", Map.of("companyName", ""));
+        assertThat(call(fixture.token(), HttpMethod.POST, "/api/orders", valid).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        valid.put("customerDraft", draft);
+        var saved = call(fixture.token(), HttpMethod.POST, "/api/orders", valid);
+        assertThat(saved.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        long customerId = saved.getBody().path("customerId").asLong();
+        assertThat(customerId).isNotEqualTo(fixture.customer());
+        var reloaded = call(fixture.token(), HttpMethod.GET,
+                "/api/orders/" + saved.getBody().path("id").asLong(), null);
+        assertThat(reloaded.getBody().path("customerId").asLong()).isEqualTo(customerId);
+        assertThat(count("customers", fixture)).isEqualTo(2);
+        assertThat(count("products", fixture)).isEqualTo(2);
+        assertThat(count("categories", fixture)).isEqualTo(1);
+    }
+
+    @Test
     void reusesDraftsAndKeepsLegacyCreateAndEdit() {
         var fixture = fixture();
         var created = order(fixture, List.of(item("p1"), item("p1"), item("p2")),
@@ -90,6 +126,15 @@ class OrderCatalogIntegrationTest {
                 .isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(count("products", fixture)).isEqualTo(1);
         assertThat(count("categories", fixture)).isEqualTo(1);
+        var foreignCustomer = Map.of("customerId", other.customer(),
+                "items", List.of(Map.of("productId", id, "quantity", 1)));
+        assertThat(call(fixture.token(), HttpMethod.POST, "/api/orders", foreignCustomer).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        jdbc.update("update customers set active = false where id = ?", fixture.customer());
+        var inactiveCustomer = Map.of("customerId", fixture.customer(),
+                "items", List.of(Map.of("productId", id, "quantity", 1)));
+        assertThat(call(fixture.token(), HttpMethod.POST, "/api/orders", inactiveCustomer).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     private long count(String table, Fixture fixture) {
