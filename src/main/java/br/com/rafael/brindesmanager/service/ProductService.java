@@ -8,6 +8,7 @@ import br.com.rafael.brindesmanager.entity.Category;
 import br.com.rafael.brindesmanager.entity.Product;
 import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
+import br.com.rafael.brindesmanager.exception.ProductReferenceConflictException;
 import br.com.rafael.brindesmanager.repository.ProductRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
@@ -15,6 +16,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.math.BigDecimal;
+import java.util.function.Supplier;
 import java.util.List;
 
 @Service
@@ -27,31 +30,44 @@ public class ProductService {
 
     @Transactional
     public ProductResponse create(CreateProductRequest request) {
+        try {
+            return toResponse(createProduct(request.reference(), request.name(), request.description(),
+                request.basePrice(), () -> request.categoryId() == null
+                        ? categoryService.createForProduct(request.newCategoryName())
+                        : categoryService.findActiveCategoryById(request.categoryId())));
+        } catch (ProductReferenceConflictException ex) {
+            throw new BusinessException("Já existe um produto com essa referência");
+        }
+    }
+
+    Product createForOrder(String reference, String name, String description, BigDecimal basePrice,
+                           Category category) {
+        return createProduct(reference, name, description, basePrice, () -> category);
+    }
+
+    private Product createProduct(String reference, String name, String description, BigDecimal basePrice,
+                                  Supplier<Category> categoryResolver) {
         Long companyId = currentUserService.getCurrentCompanyId();
 
         if (productRepository.existsByCompanyIdAndReferenceIgnoreCase(
                 companyId,
-                request.reference()
+                reference
         )) {
-            throw new BusinessException("Já existe um produto com essa referência");
+            throw new ProductReferenceConflictException(reference);
         }
 
-        Category category = request.categoryId() == null
-                ? categoryService.createForProduct(request.newCategoryName())
-                : categoryService.findActiveCategoryById(request.categoryId());
+        Category category = categoryResolver.get();
 
         Product product = Product.builder()
-                .reference(request.reference())
-                .name(request.name())
-                .description(request.description())
-                .basePrice(request.basePrice())
+                .reference(reference)
+                .name(name)
+                .description(description)
+                .basePrice(basePrice)
                 .category(category)
                 .company(category.getCompany())
                 .build();
 
-        Product savedProduct = productRepository.save(product);
-
-        return toResponse(savedProduct);
+        return productRepository.save(product);
     }
 
     @Transactional(readOnly = true)

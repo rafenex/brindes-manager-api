@@ -1,6 +1,7 @@
 package br.com.rafael.brindesmanager.controller;
 
 import br.com.rafael.brindesmanager.dto.request.CustomerOrderRequest;
+import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest;
 import br.com.rafael.brindesmanager.dto.request.UpdateOrderStatusRequest;
 import br.com.rafael.brindesmanager.dto.response.CustomerOrderResponse;
 import br.com.rafael.brindesmanager.service.CustomerOrderService;
@@ -20,7 +21,7 @@ public class CustomerOrderController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    public CustomerOrderResponse create(@RequestBody @Valid CustomerOrderRequest request) {
+    public CustomerOrderResponse create(@RequestBody @Valid CreateCustomerOrderRequest request) {
         return customerOrderService.create(request);
     }
 

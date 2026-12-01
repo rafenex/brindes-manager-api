@@ -1,25 +1,37 @@
 package br.com.rafael.brindesmanager.service;
 
 import br.com.rafael.brindesmanager.dto.request.CustomerOrderRequest;
+import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest;
 import br.com.rafael.brindesmanager.dto.request.OrderItemRequest;
 import br.com.rafael.brindesmanager.dto.request.UpdateOrderStatusRequest;
 import br.com.rafael.brindesmanager.dto.response.CustomerOrderResponse;
 import br.com.rafael.brindesmanager.dto.response.OrderItemResponse;
 import br.com.rafael.brindesmanager.entity.AppUser;
+import br.com.rafael.brindesmanager.entity.Category;
 import br.com.rafael.brindesmanager.entity.Customer;
 import br.com.rafael.brindesmanager.entity.CustomerOrder;
 import br.com.rafael.brindesmanager.entity.OrderItem;
 import br.com.rafael.brindesmanager.entity.Product;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
+import br.com.rafael.brindesmanager.exception.BusinessException;
+import br.com.rafael.brindesmanager.exception.CategoryNameConflictException;
+import br.com.rafael.brindesmanager.exception.ProductReferenceConflictException;
 import br.com.rafael.brindesmanager.repository.CustomerOrderRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.function.Function;
 
 @Service
 @RequiredArgsConstructor
@@ -29,9 +41,10 @@ public class CustomerOrderService {
     private final CurrentUserService currentUserService;
     private final CustomerService customerService;
     private final ProductService productService;
+    private final CategoryService categoryService;
 
     @Transactional
-    public CustomerOrderResponse create(CustomerOrderRequest request) {
+    public CustomerOrderResponse create(CreateCustomerOrderRequest request) {
         AppUser user = currentUserService.getCurrentUser();
 
         Customer customer =
@@ -47,7 +60,77 @@ public class CustomerOrderService {
                 .notes(request.notes())
                 .build();
 
-        return getCustomerOrderResponse(request, order, true);
+        Map<String, Product> products = createCatalog(request);
+        for (var item : request.items()) {
+            Product product = item.productId() == null ? products.get(item.productDraftKey())
+                    : productService.findActiveProductById(item.productId());
+            addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription());
+        }
+        return saveOrder(order);
+    }
+
+    private Map<String, Product> createCatalog(CreateCustomerOrderRequest request) {
+        var products = indexDrafts(request.productDrafts(), CreateCustomerOrderRequest.ProductDraft::key);
+        var categories = indexDrafts(request.categoryDrafts(), CreateCustomerOrderRequest.CategoryDraft::key);
+        if (!products.keySet().equals(new HashSet<>(request.items().stream()
+                .map(CreateCustomerOrderRequest.Item::productDraftKey).filter(Objects::nonNull).toList()))
+                || !categories.keySet().equals(new HashSet<>(products.values().stream()
+                .map(CreateCustomerOrderRequest.ProductDraft::categoryDraftKey).filter(Objects::nonNull).toList()))) {
+            throw new BusinessException("Há rascunhos sem vínculo ou referências de rascunho inválidas");
+        }
+
+        Map<String, Category> createdCategories = new HashMap<>();
+        Map<String, Product> createdProducts = new HashMap<>();
+        for (var entry : products.entrySet()) {
+            var draft = entry.getValue();
+            Category category = draft.categoryId() != null
+                    ? categoryService.findActiveCategoryById(draft.categoryId())
+                    : createdCategories.computeIfAbsent(draft.categoryDraftKey(),
+                            key -> createCategory(categories.get(key).name()));
+            try {
+                createdProducts.put(entry.getKey(), productService.createForOrder(
+                        draft.reference(), draft.name(), draft.description(), draft.basePrice(), category));
+            } catch (DataIntegrityViolationException ex) {
+                if (isConstraint(ex, "uk_products_company_reference")) {
+                    throw new ProductReferenceConflictException(draft.reference());
+                }
+                throw ex;
+            }
+        }
+        return createdProducts;
+    }
+
+    private Category createCategory(String name) {
+        try {
+            return categoryService.createForProduct(name);
+        } catch (CategoryNameConflictException ex) {
+            throw new CategoryNameConflictException(name);
+        } catch (DataIntegrityViolationException ex) {
+            if (isConstraint(ex, "uk_categories_company_normalized_name")) {
+                throw new CategoryNameConflictException(name);
+            }
+            throw ex;
+        }
+    }
+
+    private boolean isConstraint(Throwable error, String name) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof org.hibernate.exception.ConstraintViolationException violation
+                    && name.equals(violation.getConstraintName())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private <T> Map<String, T> indexDrafts(List<T> drafts, Function<T, String> key) {
+        Map<String, T> indexed = new LinkedHashMap<>();
+        for (T draft : drafts) {
+            if (indexed.putIfAbsent(key.apply(draft), draft) != null) {
+                throw new BusinessException("Há chaves de rascunho repetidas");
+            }
+        }
+        return indexed;
     }
 
     @Transactional(readOnly = true)
@@ -87,42 +170,20 @@ public class CustomerOrderService {
 
         order.clearItems();
 
-        return getCustomerOrderResponse(request, order, false);
+        for (OrderItemRequest itemRequest : request.items()) {
+            addItem(order, productService.findByProductId(itemRequest.productId()),
+                    itemRequest.quantity(), itemRequest.unitPrice(), itemRequest.customDescription());
+        }
+        return saveOrder(order);
     }
 
-    private CustomerOrderResponse getCustomerOrderResponse(
-            CustomerOrderRequest request,
-            CustomerOrder order,
-            boolean onlyActiveProducts
-    ) {
+    private void addItem(CustomerOrder order, Product product, Integer quantity,
+                         BigDecimal unitPrice, String description) {
+        order.addItem(OrderItem.builder().product(product).quantity(quantity).unitPrice(unitPrice)
+                .totalPrice(calculateItemTotal(quantity, unitPrice)).customDescription(description).build());
+    }
 
-        for (OrderItemRequest itemRequest : request.items()) {
-
-            Product product = onlyActiveProducts
-                    ? productService.findActiveProductById(
-                    itemRequest.productId()
-            )
-                    : productService.findByProductId(
-                    itemRequest.productId()
-            );
-
-            BigDecimal itemTotal =
-                    calculateItemTotal(
-                            itemRequest.quantity(),
-                            itemRequest.unitPrice()
-                    );
-
-            OrderItem item = OrderItem.builder()
-                    .product(product)
-                    .quantity(itemRequest.quantity())
-                    .unitPrice(itemRequest.unitPrice())
-                    .totalPrice(itemTotal)
-                    .customDescription(itemRequest.customDescription())
-                    .build();
-
-            order.addItem(item);
-        }
-
+    private CustomerOrderResponse saveOrder(CustomerOrder order) {
         order.setTotalAmount(
                 calculateOrderTotal(order.getItems())
         );

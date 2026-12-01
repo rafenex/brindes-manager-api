@@ -42,6 +42,7 @@ class OrderStatusMvcIntegrationTest {
     @MockitoBean CustomerOrderRepository orders;
     @MockitoBean CustomerService customers;
     @MockitoBean ProductService products;
+    @MockitoBean br.com.rafael.brindesmanager.service.CategoryService categories;
     @MockitoBean CurrentUserService currentUser;
     @MockitoBean JwtService jwtService;
     @MockitoBean CustomUserDetailsService userDetailsService;
