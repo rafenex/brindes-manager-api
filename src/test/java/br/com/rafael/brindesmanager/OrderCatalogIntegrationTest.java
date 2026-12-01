@@ -36,6 +36,32 @@ class OrderCatalogIntegrationTest {
     }
 
     @Test
+    void returnsCustomerCompanyOnListedAndUpdatedOrders() {
+        var owner = fixture();
+        var other = fixture();
+        var created = order(owner, List.of(item("p1")), List.of(product("p1", "LIST-1")));
+        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        long id = created.getBody().path("id").asLong();
+
+        var listed = call(owner.token(), HttpMethod.GET, "/api/orders", null);
+        assertThat(listed.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(listed.getBody().size()).isEqualTo(1);
+        assertThat(listed.getBody().get(0).path("id").asLong()).isEqualTo(id);
+        assertThat(listed.getBody().get(0).path("customerCompanyName").asText()).isEqualTo("Cliente");
+        assertThat(listed.getBody().get(0).path("customerName").asText()).isEqualTo("Contato");
+
+        var updated = call(owner.token(), HttpMethod.PATCH, "/api/orders/" + id + "/status",
+                Map.of("status", "APPROVED"));
+        assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(updated.getBody().path("customerCompanyName").asText()).isEqualTo("Cliente");
+        assertThat(updated.getBody().path("customerName").asText()).isEqualTo("Contato");
+
+        var otherList = call(other.token(), HttpMethod.GET, "/api/orders", null);
+        assertThat(otherList.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(otherList.getBody().size()).isZero();
+    }
+
+    @Test
     void savesDraftCustomerWithCatalogAndRollsBackWhenLaterCatalogWriteFails() {
         var fixture = fixture();
         var draft = Map.of("companyName", "Cliente do pedido", "postalCode", "01001-000");
@@ -189,7 +215,8 @@ class OrderCatalogIntegrationTest {
                 "email", key + "@example.test", "password", "test-password"), AuthResponse.class);
         Long company = jdbc.queryForObject("select company_id from app_users where id = ?", Long.class, auth.userId());
         companies.add(company);
-        var customer = call(auth.token(), HttpMethod.POST, "/api/customers", Map.of("companyName", "Cliente"));
+        var customer = call(auth.token(), HttpMethod.POST, "/api/customers",
+                Map.of("companyName", "Cliente", "name", "Contato"));
         assertThat(customer.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return new Fixture(auth.token(), company, customer.getBody().path("id").asLong());
     }

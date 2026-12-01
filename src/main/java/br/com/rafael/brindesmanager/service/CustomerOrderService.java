@@ -273,6 +273,7 @@ public class CustomerOrderService {
                 order.getCode(),
                 order.getCustomer().getId(),
                 order.getCustomer().getName(),
+                order.getCustomer().getCompanyName(),
                 order.getUser().getId(),
                 order.getStatus().name(),
                 order.getTotalAmount(),
