@@ -24,6 +24,10 @@ public class CustomerService {
 
     @Transactional
     public CustomerResponse create(CustomerRequest request) {
+        return toResponse(createCustomer(request));
+    }
+
+    Customer createCustomer(CustomerRequest request) {
         AppUser user = currentUserService.getCurrentUser();
 
         Customer customer = Customer.builder()
@@ -43,7 +47,7 @@ public class CustomerService {
                 .company(user.getCompany())
                 .build();
 
-        return toResponse(customerRepository.save(customer));
+        return customerRepository.save(customer);
     }
 
     @Transactional(readOnly = true)
