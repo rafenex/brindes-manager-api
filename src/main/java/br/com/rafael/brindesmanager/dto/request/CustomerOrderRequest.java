@@ -1,5 +1,8 @@
 package br.com.rafael.brindesmanager.dto.request;
 
+import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest.CategoryDraft;
+import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest.Item;
+import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest.ProductDraft;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -16,6 +19,12 @@ public record CustomerOrderRequest(
         String notes,
 
         @NotEmpty(message = "O pedido deve ter pelo menos um item")
-        List<@Valid OrderItemRequest> items
+        List<@NotNull @Valid Item> items,
+        List<@NotNull @Valid ProductDraft> productDrafts,
+        List<@NotNull @Valid CategoryDraft> categoryDrafts
 ) {
+    public CustomerOrderRequest {
+        productDrafts = productDrafts == null ? List.of() : productDrafts;
+        categoryDrafts = categoryDrafts == null ? List.of() : categoryDrafts;
+    }
 }
