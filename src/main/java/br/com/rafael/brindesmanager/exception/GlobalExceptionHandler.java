@@ -68,8 +68,8 @@ public class GlobalExceptionHandler {
         throw ex;
     }
 
-    @ExceptionHandler(CategoryNameConflictException.class)
-    public ResponseEntity<ApiErrorResponse> handleCategoryNameConflict(CategoryNameConflictException ex) {
+    @ExceptionHandler({CategoryNameConflictException.class, ProductReferenceConflictException.class})
+    public ResponseEntity<ApiErrorResponse> handleCategoryNameConflict(RuntimeException ex) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiErrorResponse(
                 LocalDateTime.now(), HttpStatus.CONFLICT.value(), "Conflict", List.of(ex.getMessage())
         ));
