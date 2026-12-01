@@ -95,6 +95,35 @@ class OrderCatalogIntegrationTest {
     }
 
     @Test
+    void updatesOrderWithCatalogAndRollsBackOnAnInvalidExistingProduct() {
+        var fixture = fixture();
+        var original = order(fixture, List.of(item("p1")), List.of(product("p1", "ORIGINAL")));
+        assertThat(original.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        String path = "/api/orders/" + original.getBody().path("id").asLong();
+        long productId = original.getBody().path("items").get(0).path("productId").asLong();
+        var body = new java.util.HashMap<String, Object>(Map.of("customerId", fixture.customer(),
+                "productDrafts", List.of(product("p2", "NOVO")),
+                "categoryDrafts", List.of(Map.of("key", "c", "name", "Categoria nova")),
+                "items", List.of(item("p2"), Map.of("productId", Long.MAX_VALUE, "quantity", 1))));
+
+        assertThat(call(fixture.token(), HttpMethod.PUT, path, body).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(count("products", fixture)).isEqualTo(1);
+        assertThat(count("categories", fixture)).isEqualTo(1);
+        assertThat(call(fixture.token(), HttpMethod.GET, path, null).getBody().path("items").size())
+                .isEqualTo(1);
+
+        body.put("items", List.of(Map.of("productId", productId, "quantity", 1), item("p2")));
+        var updated = call(fixture.token(), HttpMethod.PUT, path, body);
+        assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(updated.getBody().path("items").size()).isEqualTo(2);
+        assertThat(updated.getBody().path("items").findValuesAsText("productReference"))
+                .containsExactlyInAnyOrder("ORIGINAL", "NOVO");
+        assertThat(count("products", fixture)).isEqualTo(2);
+        assertThat(count("categories", fixture)).isEqualTo(2);
+    }
+
+    @Test
     void rejectsUnlinkedDraftsAndRollsBackAfterLaterConflict() {
         var fixture = fixture();
         var orphan = order(fixture, List.of(item("unknown")), List.of(product("p1", "REF")));

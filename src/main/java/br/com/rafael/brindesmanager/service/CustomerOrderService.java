@@ -2,7 +2,6 @@ package br.com.rafael.brindesmanager.service;
 
 import br.com.rafael.brindesmanager.dto.request.CustomerOrderRequest;
 import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest;
-import br.com.rafael.brindesmanager.dto.request.OrderItemRequest;
 import br.com.rafael.brindesmanager.dto.request.UpdateOrderStatusRequest;
 import br.com.rafael.brindesmanager.dto.response.CustomerOrderResponse;
 import br.com.rafael.brindesmanager.dto.response.OrderItemResponse;
@@ -59,7 +58,7 @@ public class CustomerOrderService {
                 .notes(request.notes())
                 .build();
 
-        Map<String, Product> products = createCatalog(request);
+        Map<String, Product> products = createCatalog(request.items(), request.productDrafts(), request.categoryDrafts());
         for (var item : request.items()) {
             Product product = item.productId() == null ? products.get(item.productDraftKey())
                     : productService.findActiveProductById(item.productId());
@@ -68,10 +67,12 @@ public class CustomerOrderService {
         return saveOrder(order);
     }
 
-    private Map<String, Product> createCatalog(CreateCustomerOrderRequest request) {
-        var products = indexDrafts(request.productDrafts(), CreateCustomerOrderRequest.ProductDraft::key);
-        var categories = indexDrafts(request.categoryDrafts(), CreateCustomerOrderRequest.CategoryDraft::key);
-        if (!products.keySet().equals(new HashSet<>(request.items().stream()
+    private Map<String, Product> createCatalog(List<CreateCustomerOrderRequest.Item> items,
+            List<CreateCustomerOrderRequest.ProductDraft> productDrafts,
+            List<CreateCustomerOrderRequest.CategoryDraft> categoryDrafts) {
+        var products = indexDrafts(productDrafts, CreateCustomerOrderRequest.ProductDraft::key);
+        var categories = indexDrafts(categoryDrafts, CreateCustomerOrderRequest.CategoryDraft::key);
+        if (!products.keySet().equals(new HashSet<>(items.stream()
                 .map(CreateCustomerOrderRequest.Item::productDraftKey).filter(Objects::nonNull).toList()))
                 || !categories.keySet().equals(new HashSet<>(products.values().stream()
                 .map(CreateCustomerOrderRequest.ProductDraft::categoryDraftKey).filter(Objects::nonNull).toList()))) {
@@ -163,15 +164,17 @@ public class CustomerOrderService {
                         request.customerId()
                 );
 
+        Map<String, Product> products = createCatalog(request.items(), request.productDrafts(), request.categoryDrafts());
         order.setCustomer(customer);
         order.setNotes(request.notes());
         order.setUpdatedAt(LocalDateTime.now());
 
         order.clearItems();
 
-        for (OrderItemRequest itemRequest : request.items()) {
-            addItem(order, productService.findByProductId(itemRequest.productId()),
-                    itemRequest.quantity(), itemRequest.unitPrice(), itemRequest.customDescription());
+        for (var item : request.items()) {
+            Product product = item.productId() == null ? products.get(item.productDraftKey())
+                    : productService.findByProductId(item.productId());
+            addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription());
         }
         return saveOrder(order);
     }
