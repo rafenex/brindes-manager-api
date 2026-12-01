@@ -9,6 +9,7 @@ public record CustomerOrderResponse(
         String code,
         Long customerId,
         String customerName,
+        String customerCompanyName,
         Long userId,
         String status,
         BigDecimal totalAmount,
