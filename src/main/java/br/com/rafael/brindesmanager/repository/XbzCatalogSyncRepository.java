@@ -13,6 +13,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.UUID;
 
 @Repository
@@ -20,6 +21,8 @@ import java.util.UUID;
 public class XbzCatalogSyncRepository {
     private static final int PUBLICATION_TIMEOUT_SECONDS = 120;
     private static final int LEASE_MARGIN_SECONDS = 30;
+
+    public record Target(long companyId, long supplierId) {}
 
     public record Summary(Instant completedAt, int productCount, long unconfirmedVariantCount) {}
 
@@ -41,6 +44,16 @@ public class XbzCatalogSyncRepository {
 
     @Value("${app.xbz.catalog.timeout-seconds}")
     private int catalogTimeoutSeconds;
+
+    public List<Target> configuredTargets() {
+        return jdbc.query("""
+                select s.company_id, s.id
+                from suppliers s
+                join xbz_settings x on x.supplier_id = s.id and x.company_id = s.company_id
+                where s.active and s.integration_type = 'XBZ'
+                order by s.company_id
+                """, (row, index) -> new Target(row.getLong("company_id"), row.getLong("id")));
+    }
 
     public boolean acquire(long company, UUID attempt) {
         long leaseSeconds = (long) catalogTimeoutSeconds + PUBLICATION_TIMEOUT_SECONDS + LEASE_MARGIN_SECONDS;
