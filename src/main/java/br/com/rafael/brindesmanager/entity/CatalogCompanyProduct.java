@@ -24,6 +24,10 @@ public class CatalogCompanyProduct {
     @Column(name = "product_id")
     private Long productId;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "category_id")
+    private Category category;
+
     @Column(name = "margin_percent", precision = 9, scale = 4)
     private BigDecimal marginPercent;
 

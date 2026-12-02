@@ -48,9 +48,6 @@ public class CatalogVariant {
     @Column(name = "source_category", columnDefinition = "text")
     private String sourceCategory;
 
-    @Column(name = "source_subcategory", columnDefinition = "text")
-    private String sourceSubcategory;
-
     @Column(name = "image_url", columnDefinition = "text")
     private String imageUrl;
 

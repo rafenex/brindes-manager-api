@@ -237,14 +237,14 @@ public class ManualProductService {
     private ProductResponse response(ManualRow row) {
         return new ProductResponse(row.variantId(), row.reference(), row.name(), row.description(), row.basePrice(),
                 row.active(), row.categoryId(), row.categoryName(),
-                local(row.createdAt()), local(row.updatedAt()));
+                local(row.createdAt()), local(row.updatedAt()), "MANUAL");
     }
 
     private ProductResponse response(CatalogProduct product, CatalogVariant variant, Category category,
                                      BigDecimal basePrice) {
         return new ProductResponse(variant.getId(), product.getReference(), product.getName(),
                 product.getDescription(), basePrice, product.getActive(), category.getId(), category.getName(),
-                local(product.getCreatedAt()), local(product.getUpdatedAt()));
+                local(product.getCreatedAt()), local(product.getUpdatedAt()), "MANUAL");
     }
 
     private java.time.LocalDateTime local(OffsetDateTime value) {

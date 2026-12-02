@@ -5,6 +5,7 @@ import br.com.rafael.brindesmanager.dto.request.ProductRequest;
 import br.com.rafael.brindesmanager.dto.response.ProductDropdownResponse;
 import br.com.rafael.brindesmanager.dto.response.ProductResponse;
 import br.com.rafael.brindesmanager.service.ProductService;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -43,6 +44,14 @@ public class ProductController {
             @RequestBody @Valid ProductRequest request
     ) {
         return productService.update(id, request);
+    }
+
+    public record CategoryUpdate(@JsonProperty(required = true) Long categoryId) {}
+
+    @PatchMapping("/{id}/category")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void updateCategory(@PathVariable long id, @RequestBody CategoryUpdate request) {
+        productService.updateXbzCategory(id, request.categoryId());
     }
 
     @DeleteMapping("/{id}")

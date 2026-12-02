@@ -2,23 +2,66 @@ package br.com.rafael.brindesmanager.repository;
 
 import br.com.rafael.brindesmanager.service.XbzCatalogReader.Catalog;
 import br.com.rafael.brindesmanager.service.XbzCatalogReader.Variant;
-import lombok.RequiredArgsConstructor;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
+import java.io.IOException;
+import java.sql.Types;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.TreeMap;
 
 @Repository
-@RequiredArgsConstructor
 public class XbzCatalogWriteRepository {
     private static final int BATCH_SIZE = 500;
+
     private final JdbcTemplate jdbc;
+    private final Map<String, String> commercialCategories;
+    private final Map<String, String> categoryByGroup;
+
+    private record CategoryMapping(List<String> categories, Map<String, String> groups) {}
+
+    public XbzCatalogWriteRepository(JdbcTemplate jdbc, ObjectMapper mapper) throws IOException {
+        this.jdbc = jdbc;
+        var categories = new HashMap<String, String>();
+        try (var input = new ClassPathResource("xbz-commercial-categories.json").getInputStream()) {
+            var mapping = mapper.readerFor(CategoryMapping.class)
+                    .with(com.fasterxml.jackson.core.JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                    .<CategoryMapping>readValue(input);
+            for (String name : mapping.categories()) {
+                if (name.isBlank() || name.length() > 150 || name.contains("*")
+                        || categories.putIfAbsent(key(name), name) != null) {
+                    throw new IllegalStateException("Categoria comercial XBZ inválida: " + name);
+                }
+            }
+            var groups = new HashMap<String, String>();
+            mapping.groups().forEach((code, name) -> {
+                if (code.isBlank() || !name.equals(categories.get(key(name)))
+                        || groups.putIfAbsent(key(code), name) != null) {
+                    throw new IllegalStateException("Mapeamento de categoria XBZ inválido: " + code);
+                }
+            });
+            categoryByGroup = Map.copyOf(groups);
+        }
+        commercialCategories = Map.copyOf(categories);
+    }
 
     public int upsert(long company, long supplier, Catalog catalog) {
         var products = new TreeMap<String, String>();
+        var groupCategories = new LinkedHashMap<String, String>();
         for (var variant : catalog.variants()) {
             products.merge(variant.groupReference(), variant.name() == null ? "" : variant.name(),
                     (prior, current) -> prior.isEmpty() ? current : prior);
+            String category = categoryByGroup.get(key(variant.groupReference()));
+            if (category == null && variant.category() != null) {
+                category = commercialCategories.get(key(variant.category()));
+            }
+            groupCategories.putIfAbsent(variant.groupReference().toLowerCase(Locale.ROOT), category);
         }
         jdbc.batchUpdate("""
                 insert into catalog_products (owner_company_id, source, reference, name, active)
@@ -31,16 +74,16 @@ public class XbzCatalogWriteRepository {
         });
         jdbc.batchUpdate("""
                 insert into catalog_variants (product_id, owner_company_id, reference, external_code, name,
-                    description, primary_color, secondary_color, source_category, source_subcategory, image_url,
+                    description, primary_color, secondary_color, source_category, image_url,
                     height, width, depth, active)
                 values ((select p.id from catalog_products p where p.source = 'XBZ' and lower(p.reference) = lower(?)),
-                    null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, true)
+                    null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, true)
                 on conflict (external_code) where external_code is not null
                 do update set product_id = excluded.product_id, name = excluded.name,
                     reference = coalesce(excluded.reference, catalog_variants.reference),
                     description = excluded.description, primary_color = excluded.primary_color,
                     secondary_color = excluded.secondary_color, source_category = excluded.source_category,
-                    source_subcategory = excluded.source_subcategory, image_url = excluded.image_url,
+                    image_url = excluded.image_url,
                     height = excluded.height, width = excluded.width, depth = excluded.depth,
                     active = true, updated_at = now()
                 """, catalog.variants(), BATCH_SIZE, (statement, item) -> {
@@ -52,11 +95,10 @@ public class XbzCatalogWriteRepository {
             statement.setString(6, item.primaryColor());
             statement.setString(7, item.secondaryColor());
             statement.setString(8, item.category());
-            statement.setString(9, item.subcategory());
-            statement.setString(10, item.imageUrl());
-            statement.setBigDecimal(11, item.height());
-            statement.setBigDecimal(12, item.width());
-            statement.setBigDecimal(13, item.depth());
+            statement.setString(9, item.imageUrl());
+            statement.setBigDecimal(10, item.height());
+            statement.setBigDecimal(11, item.width());
+            statement.setBigDecimal(12, item.depth());
         });
         String[] codes = catalog.variants().stream().map(Variant::code).toArray(String[]::new);
         jdbc.update(connection -> {
@@ -75,6 +117,7 @@ public class XbzCatalogWriteRepository {
             statement.setArray(2, connection.createArrayOf("text", codes));
             return statement;
         });
+        syncCategories(company, groupCategories);
         jdbc.batchUpdate("""
                 insert into catalog_company_variants (company_id, variant_id, supplier_id, source_price,
                     sale_price, source_stock, stock_reported_in_latest, confirmation_status)
@@ -99,13 +142,50 @@ public class XbzCatalogWriteRepository {
                 """, catalog.variants(), BATCH_SIZE, (statement, item) -> {
             statement.setLong(1, company);
             statement.setLong(2, supplier);
-            statement.setObject(3, item.stock(), java.sql.Types.BIGINT);
+            statement.setObject(3, item.stock(), Types.BIGINT);
             statement.setBoolean(4, item.stock() != null);
             statement.setBigDecimal(5, item.price());
             statement.setLong(6, company);
             statement.setString(7, item.code());
         });
         return products.size();
+    }
+
+    private void syncCategories(long company, Map<String, String> groupCategories) {
+        if (groupCategories.isEmpty()) {
+            return;
+        }
+        var names = new TreeMap<String, String>();
+        groupCategories.values().stream().filter(java.util.Objects::nonNull)
+                .forEach(name -> names.putIfAbsent(key(name), name));
+        jdbc.batchUpdate("""
+                insert into categories (company_id, name, source, active, created_at)
+                values (?, ?, 'XBZ', true, now())
+                on conflict (company_id, lower(btrim(name))) do update
+                set active = true, updated_at = now()
+                where not categories.active
+                """, names.values(), BATCH_SIZE, (statement, name) -> {
+            statement.setLong(1, company);
+            statement.setString(2, name);
+        });
+        jdbc.batchUpdate("""
+                update catalog_company_products cp
+                set category_id = c.id, updated_at = now()
+                from catalog_products p
+                left join categories c on c.company_id = ? and lower(btrim(c.name)) = lower(?)
+                where p.id = cp.product_id and p.source = 'XBZ' and lower(p.reference) = lower(?)
+                  and cp.company_id = ? and not cp.category_overridden
+                  and cp.category_id is distinct from c.id
+                """, groupCategories.entrySet(), BATCH_SIZE, (statement, item) -> {
+            statement.setLong(1, company);
+            statement.setString(2, item.getValue());
+            statement.setString(3, item.getKey());
+            statement.setLong(4, company);
+        });
+    }
+
+    private static String key(String name) {
+        return name.strip().toLowerCase(Locale.ROOT);
     }
 
     public void reconcile(long company, Catalog catalog) {

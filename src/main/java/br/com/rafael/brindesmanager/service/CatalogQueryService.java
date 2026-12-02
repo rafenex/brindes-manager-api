@@ -19,7 +19,8 @@ import java.util.Locale;
 @RequiredArgsConstructor
 public class CatalogQueryService {
     public record Item(Long id, String source, String reference, String name, String description,
-                       Boolean active, String categoryName, BigDecimal marginPercent, List<Variant> variants) {}
+                       Boolean active, Long categoryId, String categoryName,
+                       BigDecimal marginPercent, List<Variant> variants) {}
 
     public record Page(List<Item> items, int page, int size, long totalItems, Summary lastSync) {}
 
@@ -41,16 +42,20 @@ public class CatalogQueryService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page read(long company, int page, int size, String query, String source, Boolean priced,
                      boolean orderSelection, Long supplierId) {
+        return read(company, page, size, query, source, priced, orderSelection, supplierId, null);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page read(long company, int page, int size, String query, String source, Boolean priced,
+                     boolean orderSelection, Long supplierId, Long categoryId) {
         if (page < 0 || size < 1 || size > 100) {
             throw new BusinessException("Paginação inválida");
         }
         String normalizedSource = normalizeSource(source);
         String search = query == null ? "" : query.strip();
         long offset = (long) page * size;
-        var groupPage = orderSelection || supplierId != null
-                ? catalog.groups(company, search, normalizedSource, priced, size, offset, orderSelection, supplierId)
-                : priced == null ? catalog.groups(company, search, normalizedSource, size, offset)
-                : catalog.groups(company, search, normalizedSource, priced, size, offset);
+        var groupPage = resolveGroups(company, search, normalizedSource, priced, size, offset,
+                orderSelection, supplierId, categoryId);
         var groups = groupPage.groups();
         var variants = new HashMap<Long, List<Variant>>();
         var matchingVariants = orderSelection || supplierId != null
@@ -59,9 +64,26 @@ public class CatalogQueryService {
             variants.computeIfAbsent(result.productId(), ignored -> new ArrayList<>()).add(result.variant());
         }
         var items = groups.stream().map(group -> new Item(group.id(), group.source(), group.reference(),
-                group.name(), group.description(), group.active(), group.categoryName(), group.marginPercent(),
+                group.name(), group.description(), group.active(), group.categoryId(), group.categoryName(),
+                group.marginPercent(),
                 variants.getOrDefault(group.id(), List.of()))).toList();
         return new Page(items, page, size, groupPage.total(), groupPage.lastSync());
+    }
+
+    private CatalogQueryRepository.GroupPage resolveGroups(long company, String search, String normalizedSource,
+                                                         Boolean priced, int size, long offset,
+                                                         boolean orderSelection, Long supplierId,
+                                                         Long categoryId) {
+        if (!orderSelection && supplierId == null && categoryId == null) {
+            return priced == null
+                    ? catalog.groups(company, search, normalizedSource, size, offset)
+                    : catalog.groups(company, search, normalizedSource, priced, size, offset);
+        }
+        if (categoryId == null) {
+            return catalog.groups(company, search, normalizedSource, priced, size, offset, orderSelection, supplierId);
+        }
+        return catalog.groups(company, search, normalizedSource, priced, size, offset,
+                orderSelection, supplierId, categoryId);
     }
 
     private String normalizeSource(String source) {

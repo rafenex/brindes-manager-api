@@ -117,7 +117,7 @@ class XbzCatalogFailureIntegrationTest extends XbzCatalogTestFixtures {
     private List<Object> snapshot(Tenant tenant) {
         return List.of(jdbc.queryForList("""
                         select v.external_code, v.name, v.description, v.primary_color, v.secondary_color,
-                               v.source_category, v.source_subcategory, v.image_url, v.height, v.width, v.depth,
+                               v.source_category, v.image_url, v.height, v.width, v.depth,
                                cv.source_price, cv.source_stock, cv.stock_reported_in_latest, cv.confirmation_status
                         from catalog_company_variants cv
                         join catalog_variants v on v.id = cv.variant_id

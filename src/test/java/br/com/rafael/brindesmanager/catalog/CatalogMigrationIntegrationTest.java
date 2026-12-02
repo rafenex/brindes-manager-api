@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
@@ -20,6 +22,7 @@ class CatalogMigrationIntegrationTest extends CatalogIntegrationSupport {
     private static final String XBZ_CODE = "MIG-VAR-1";
 
     @Autowired DataSource dataSource;
+    @Autowired PlatformTransactionManager transactions;
 
     @Test
     void backfillsLegacyDataAndCanBeReappliedWithoutDuplicates() {
@@ -47,8 +50,15 @@ class CatalogMigrationIntegrationTest extends CatalogIntegrationSupport {
                     values (?, ?, 4.25, 11, true, 'PRESENT')
                     """, fixture.company(), XBZ_CODE);
 
-            backfill();
-            backfill();
+            new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                // Replay V20 with the columns that existed before V25.
+                jdbc.execute("alter table xbz_catalog_variant add column subcategory text");
+                jdbc.execute("alter table catalog_variants add column source_subcategory text");
+                backfill();
+                backfill();
+                jdbc.execute("alter table catalog_variants drop column source_subcategory");
+                jdbc.execute("alter table xbz_catalog_variant drop column subcategory");
+            });
 
             var manual = jdbc.queryForMap("""
                     select p.id, p.source, v.id as variant_id, v.legacy_product_id,

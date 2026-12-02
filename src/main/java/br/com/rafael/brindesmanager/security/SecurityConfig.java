@@ -55,6 +55,7 @@ public class SecurityConfig {
                         .requestMatchers("/api/catalog/*/pricing").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/products").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/products/*").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/api/products/*/category").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/products/*").hasRole("ADMIN")
                         .requestMatchers("/api/suppliers/*/xbz", "/api/suppliers/*/xbz/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/company/me/**").hasRole("ADMIN")

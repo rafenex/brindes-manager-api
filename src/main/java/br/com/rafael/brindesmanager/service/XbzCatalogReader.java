@@ -30,7 +30,7 @@ public class XbzCatalogReader {
 
     public record Variant(String code, String groupReference, String commercialReference, String name,
                           String description, String primaryColor,
-                          String secondaryColor, String category, String subcategory, String imageUrl,
+                          String secondaryColor, String category, String imageUrl,
                           BigDecimal height, BigDecimal width, BigDecimal depth, BigDecimal price, Long stock) {}
 
     static class InvalidCatalog extends IOException {
@@ -71,7 +71,7 @@ public class XbzCatalogReader {
         return new Variant(required(node, "CodigoXbz"), required(node, "CodigoAmigavel"),
                 text(node, "CodigoComposto"), text(node, "Nome"),
                 text(node, "Descricao"), text(node, "CorWebPrincipal"), text(node, "CorWebSecundaria"),
-                text(node, "WebTipo"), text(node, "WebSubTipo"), image(text(node, "ImageLink")),
+                text(node, "WebTipo"), image(text(node, "ImageLink")),
                 decimal(node, "Altura"), decimal(node, "Largura"), decimal(node, "Profundidade"),
                 decimal(node, "PrecoVenda"), stock.isIntegralNumber() ? stock.longValue() : null);
     }

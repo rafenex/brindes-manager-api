@@ -66,6 +66,7 @@ public abstract class XbzCatalogTestFixtures extends SupplierIntegrationSupport 
                     "xbz_company_variant", "xbz_catalog_sync", "xbz_settings", "xbz_request_reservations")) {
                 jdbc.update("delete from " + table + " where company_id = ?", tenant);
             }
+            jdbc.update("delete from categories where company_id = ?", tenant);
         }
         jdbc.update("delete from catalog_variants v where v.external_code is not null"
                 + " and not exists (select 1 from catalog_company_variants c where c.variant_id = v.id)");

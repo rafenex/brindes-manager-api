@@ -24,11 +24,12 @@ public class CatalogController {
                                                           @RequestParam(required = false) String source,
                                                           @RequestParam(required = false) Boolean priced,
                                                           @RequestParam(defaultValue = "false") boolean orderSelection,
-                                                          @RequestParam(required = false) Long supplierId) {
+                                                          @RequestParam(required = false) Long supplierId,
+                                                          @RequestParam(required = false) Long categoryId) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(orderSelection || supplierId != null
+                .body(orderSelection || supplierId != null || categoryId != null
                         ? catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source, priced,
-                                orderSelection, supplierId)
+                                orderSelection, supplierId, categoryId)
                         : catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source, priced));
     }
 

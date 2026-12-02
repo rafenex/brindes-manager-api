@@ -28,7 +28,7 @@ class XbzCatalogSyncCanonicalIntegrationTest extends CatalogIntegrationSupport {
 
         Map<String, Object> row = jdbc.queryForMap("""
                 select p.reference, p.name as product_name, p.active,
-                       v.name, v.description, v.primary_color, v.source_category, v.source_subcategory,
+                       v.name, v.description, v.primary_color, v.source_category,
                        v.image_url, v.height, v.width, v.depth, v.active as variant_active,
                        cv.source_price, cv.source_stock, cv.stock_reported_in_latest,
                        cv.confirmation_status, cv.supplier_id
@@ -43,7 +43,6 @@ class XbzCatalogSyncCanonicalIntegrationTest extends CatalogIntegrationSupport {
         assertThat(row.get("description")).isEqualTo("Descrição nova");
         assertThat(row.get("primary_color")).isEqualTo("Vermelho");
         assertThat(row.get("source_category")).isEqualTo("Canecas novas");
-        assertThat(row.get("source_subcategory")).isEqualTo("Porcelana");
         assertThat(row.get("image_url")).isEqualTo("https://example.test/nova.png");
         assertThat((BigDecimal) row.get("height")).isEqualByComparingTo("8.25");
         assertThat((BigDecimal) row.get("width")).isEqualByComparingTo("7.5");

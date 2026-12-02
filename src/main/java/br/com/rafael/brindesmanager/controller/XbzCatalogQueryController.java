@@ -49,10 +49,9 @@ public class XbzCatalogQueryController {
         }
     }
 
-    public record CompatibleVariant(@JsonUnwrapped Variant variant, String externalCode, String codigoXbz, String category,
-                                     String subcategory) {
+    public record CompatibleVariant(@JsonUnwrapped Variant variant, String externalCode, String codigoXbz, String category) {
         CompatibleVariant(Variant variant) {
-            this(variant, variant.externalCode(), variant.externalCode(), variant.sourceCategory(), variant.sourceSubcategory());
+            this(variant, variant.externalCode(), variant.externalCode(), variant.sourceCategory());
         }
     }
 }

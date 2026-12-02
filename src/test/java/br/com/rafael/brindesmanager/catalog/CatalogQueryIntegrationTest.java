@@ -70,4 +70,55 @@ class CatalogQueryIntegrationTest extends CatalogIntegrationSupport {
         assertThat(call(token, HttpMethod.GET, "/api/catalog?page=abc", null).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
     }
+
+    @Test
+    void filtersCatalogAndOrderSelectionByCompanyCategory() {
+        var tenant = tenant();
+        var other = tenant();
+        fixture(tenant);
+        fixture(other);
+
+        simulator.body = """
+                [
+                  {"CodigoXbz":"101","CodigoAmigavel":"CAN-CER","Nome":"Caneca Cerâmica","WebTipo":"Canecas"},
+                  {"CodigoXbz":"102","CodigoAmigavel":"CAN-INOX","Nome":"Caneca Inox","WebTipo":"Canecas"},
+                  {"CodigoXbz":"103","CodigoAmigavel":"GAR-INOX","Nome":"Garrafa Inox","WebTipo":"Squeezes e Garrafas"}
+                ]
+                """;
+        assertThat(sync(tenant).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(sync(other).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        var categories = call(tenant.user().token(), HttpMethod.GET, "/api/categories", null).getBody();
+        long canecasId = categoryId(categories, "Canecas");
+        long garrafasId = categoryId(categories, "Squeezes e Garrafas");
+
+        createProduct(tenant.user().token(), "MAN-CER", "Caneca Artesanal", new BigDecimal("35.00"), canecasId);
+
+        var byCategory = call(tenant.user().token(), HttpMethod.GET,
+                "/api/catalog?categoryId=" + canecasId, null).getBody();
+        assertThat(byCategory.path("totalItems").asLong()).isEqualTo(3);
+
+        var orderModal = call(tenant.user().token(), HttpMethod.GET,
+                "/api/catalog?orderSelection=true&categoryId=" + canecasId, null).getBody();
+        assertThat(orderModal.path("totalItems").asLong()).isEqualTo(3);
+        assertThat(orderModal.path("items").get(0).path("categoryName").asText()).isEqualTo("Canecas");
+
+        var garrafasOnly = call(tenant.user().token(), HttpMethod.GET,
+                "/api/catalog?categoryId=" + garrafasId, null).getBody();
+        assertThat(garrafasOnly.path("totalItems").asLong()).isEqualTo(1);
+        assertThat(garrafasOnly.path("items").get(0).path("reference").asText()).isEqualTo("GAR-INOX");
+
+        var crossTenantFilter = call(other.user().token(), HttpMethod.GET,
+                "/api/catalog?categoryId=" + canecasId, null).getBody();
+        assertThat(crossTenantFilter.path("totalItems").asLong()).isZero();
+    }
+
+    private static long categoryId(com.fasterxml.jackson.databind.JsonNode list, String name) {
+        for (var item : list) {
+            if (name.equals(item.path("name").asText())) {
+                return item.path("id").asLong();
+            }
+        }
+        throw new AssertionError("Categoria não encontrada: " + name);
+    }
 }

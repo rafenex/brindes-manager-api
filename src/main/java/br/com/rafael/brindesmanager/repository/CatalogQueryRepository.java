@@ -16,11 +16,12 @@ import java.util.Objects;
 public class CatalogQueryRepository {
 
     public record Group(Long id, String source, String reference, String name, String description,
-                        Boolean active, String categoryName, BigDecimal marginPercent) {}
+                        Boolean active, Long categoryId, String categoryName,
+                        BigDecimal marginPercent) {}
 
     public record Variant(Long id, @JsonIgnore String externalCode, String reference, String name, String description,
                           String primaryColor, String secondaryColor, String sourceCategory,
-                          String sourceSubcategory, String imageUrl, BigDecimal height, BigDecimal width,
+                          String imageUrl, BigDecimal height, BigDecimal width,
                           BigDecimal depth, Boolean active, BigDecimal sourcePrice, BigDecimal salePrice,
                           Long stockQuantity, Boolean available, String confirmationStatus, String supplierName) {}
 
@@ -31,7 +32,7 @@ public class CatalogQueryRepository {
     private static final String FROM = """
             from catalog_products p
             join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
-            left join categories c on c.id = p.category_id and c.company_id = cp.company_id
+            left join categories c on c.id = coalesce(cp.category_id, p.category_id) and c.company_id = cp.company_id
             """;
 
     private final JdbcTemplate jdbc;
@@ -46,7 +47,12 @@ public class CatalogQueryRepository {
 
     public GroupPage groups(long company, String query, String source, Boolean priced, int size, long offset,
                             boolean activeOnly, Long supplierId) {
-        var filter = filter(company, query, source, priced, activeOnly, supplierId);
+        return groups(company, query, source, priced, size, offset, activeOnly, supplierId, null);
+    }
+
+    public GroupPage groups(long company, String query, String source, Boolean priced, int size, long offset,
+                            boolean activeOnly, Long supplierId, Long categoryId) {
+        var filter = filter(company, query, source, priced, activeOnly, supplierId, categoryId);
         List<Object> args = arguments(company, filter.arguments());
         args.add(size);
         args.add(offset);
@@ -54,7 +60,8 @@ public class CatalogQueryRepository {
         var rows = jdbc.query("""
                 with matching as (
                     select p.id, p.source, p.reference, coalesce(p.name, p.reference) as display_name,
-                           p.description, p.active, c.name as category_name, cp.margin_percent
+                           p.description, p.active, c.id as category_id, c.name as category_name,
+                           cp.margin_percent
                 """ + FROM + filter.sql() + """
                 ), page as (
                     select * from matching
@@ -71,7 +78,8 @@ public class CatalogQueryRepository {
             Long id = rs.getObject("id", Long.class);
             Group group = id == null ? null : new Group(id, rs.getString("source"),
                     rs.getString("reference"), rs.getString("display_name"), rs.getString("description"),
-                    rs.getBoolean("active"), rs.getString("category_name"), rs.getBigDecimal("margin_percent"));
+                    rs.getBoolean("active"), rs.getObject("category_id", Long.class), rs.getString("category_name"),
+                    rs.getBigDecimal("margin_percent"));
             return new PageRow(rs.getLong("total"), group, XbzCatalogSyncRepository.readSummary(rs));
         }, args.toArray());
         return new GroupPage(rows.getFirst().total(), rows.stream().map(PageRow::group)
@@ -93,7 +101,7 @@ public class CatalogQueryRepository {
                         select * from catalog_variants where product_id = any (?)
                     )
                     select v.product_id, v.id, v.external_code, v.reference, v.name, v.description, v.primary_color,
-                           v.secondary_color, v.source_category, v.source_subcategory, v.image_url,
+                           v.secondary_color, v.source_category, v.image_url,
                            v.height, v.width, v.depth, v.active,
                            cv.source_price, cv.sale_price, cv.confirmation_status,
                            s.name as supplier_name,
@@ -118,7 +126,7 @@ public class CatalogQueryRepository {
             var variant = new Variant(rs.getLong("id"), rs.getString("external_code"),
                     rs.getString("reference"), rs.getString("name"), rs.getString("description"),
                     rs.getString("primary_color"), rs.getString("secondary_color"),
-                    rs.getString("source_category"), rs.getString("source_subcategory"),
+                    rs.getString("source_category"),
                     rs.getString("image_url"), rs.getBigDecimal("height"), rs.getBigDecimal("width"),
                     rs.getBigDecimal("depth"), rs.getBoolean("active"), rs.getBigDecimal("source_price"),
                     rs.getBigDecimal("sale_price"), stock, stock == null ? null : stock > 0,
@@ -128,7 +136,7 @@ public class CatalogQueryRepository {
     }
 
     private Filter filter(long company, String query, String source, Boolean priced,
-                          boolean activeOnly, Long supplierId) {
+                          boolean activeOnly, Long supplierId, Long categoryId) {
         var conditions = new ArrayList<String>();
         var arguments = new ArrayList<Object>();
         conditions.add("""
@@ -176,6 +184,10 @@ public class CatalogQueryRepository {
         if (source != null && !source.isBlank()) {
             conditions.add("p.source = ?");
             arguments.add(source);
+        }
+        if (categoryId != null) {
+            conditions.add("c.id = ?");
+            arguments.add(categoryId);
         }
         if (priced != null) {
             conditions.add("""

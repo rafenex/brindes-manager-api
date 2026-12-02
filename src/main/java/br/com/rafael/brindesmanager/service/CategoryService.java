@@ -143,6 +143,7 @@ public class CategoryService {
                 category.getName(),
                 category.getDescription(),
                 category.getActive(),
+                category.getSource(),
                 category.getCreatedAt(),
                 category.getUpdatedAt()
         );

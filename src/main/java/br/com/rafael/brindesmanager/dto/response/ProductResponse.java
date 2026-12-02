@@ -13,6 +13,7 @@ public record ProductResponse(
         Long categoryId,
         String categoryName,
         LocalDateTime createdAt,
-        LocalDateTime updatedAt
+        LocalDateTime updatedAt,
+        String source
 ) {
 }
