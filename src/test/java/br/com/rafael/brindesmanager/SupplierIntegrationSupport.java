@@ -1,0 +1,74 @@
+package br.com.rafael.brindesmanager;
+
+import br.com.rafael.brindesmanager.dto.response.AuthResponse;
+import org.junit.jupiter.api.AfterEach;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.http.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+abstract class SupplierIntegrationSupport {
+
+    static final String PATH = "/api/suppliers";
+
+    @Autowired TestRestTemplate http;
+    @Autowired JdbcTemplate jdbc;
+    private final List<Long> companies = new ArrayList<>();
+
+    AuthResponse register() {
+        String key = UUID.randomUUID().toString();
+        var owner = http.postForObject("/api/auth/register", Map.of("name", "Pessoa de teste",
+                "companyName", key, "email", key + "@example.test", "password", "test-password"), AuthResponse.class);
+        companies.add(company(owner));
+        return owner;
+    }
+
+    AuthResponse asRegularUser(AuthResponse owner) {
+        jdbc.update("update app_users set role = 'USER' where id = ?", owner.userId());
+        return owner;
+    }
+
+    long company(AuthResponse user) {
+        return jdbc.queryForObject("select company_id from app_users where id = ?", Long.class, user.userId());
+    }
+
+    @AfterEach
+    void removeFixtures() {
+        for (Long id : companies) {
+            jdbc.update("delete from suppliers where company_id = ?", id);
+            jdbc.update("delete from app_users where company_id = ?", id);
+            jdbc.update("delete from companies where id = ?", id);
+        }
+    }
+
+    <T> ResponseEntity<T> call(AuthResponse user, HttpMethod method, String path, Object body, Class<T> type) {
+        var headers = new HttpHeaders();
+        if (user != null) headers.setBearerAuth(user.token());
+        if (method == HttpMethod.PATCH) {
+            var client = new org.springframework.web.client.RestTemplate(new JdkClientHttpRequestFactory());
+            client.setErrorHandler(new org.springframework.web.client.NoOpResponseErrorHandler());
+            return client.exchange(http.getRootUri() + path, method, new HttpEntity<>(body, headers), type);
+        }
+        return http.exchange(path, method, new HttpEntity<>(body, headers), type);
+    }
+
+    static Map<String, Object> request(String name, String type) {
+        return Map.of("name", name, "integrationType", type);
+    }
+
+    long seed(long company, String name, String type, boolean active) {
+        return jdbc.queryForObject("""
+                insert into suppliers(company_id, name, integration_type, active, created_at)
+                values (?, ?, ?, ?, ?) returning id
+                """, Long.class, company, name, type, active, LocalDateTime.now().minusMinutes(1));
+    }
+}

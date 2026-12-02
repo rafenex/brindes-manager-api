@@ -57,6 +57,9 @@ public class GlobalExceptionHandler {
         for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
             if (cause instanceof org.hibernate.exception.ConstraintViolationException violation) {
                 String constraint = violation.getConstraintName();
+                if ("uk_suppliers_company_active_xbz".equals(constraint)) {
+                    return conflict("Já existe um fornecedor XBZ ativo nesta empresa");
+                }
                 if ("uk_categories_company_normalized_name".equals(constraint)) {
                     return handleCategoryNameConflict(new CategoryNameConflictException());
                 }
@@ -70,8 +73,12 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler({CategoryNameConflictException.class, ProductReferenceConflictException.class})
     public ResponseEntity<ApiErrorResponse> handleCategoryNameConflict(RuntimeException ex) {
+        return conflict(ex.getMessage());
+    }
+
+    private ResponseEntity<ApiErrorResponse> conflict(String message) {
         return ResponseEntity.status(HttpStatus.CONFLICT).body(new ApiErrorResponse(
-                LocalDateTime.now(), HttpStatus.CONFLICT.value(), "Conflict", List.of(ex.getMessage())
+                LocalDateTime.now(), HttpStatus.CONFLICT.value(), "Conflict", List.of(message)
         ));
     }
 
