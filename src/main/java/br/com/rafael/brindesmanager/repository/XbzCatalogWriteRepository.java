@@ -120,21 +120,14 @@ public class XbzCatalogWriteRepository {
         syncCategories(company, groupCategories);
         jdbc.batchUpdate("""
                 insert into catalog_company_variants (company_id, variant_id, supplier_id, source_price,
-                    sale_price, source_stock, stock_reported_in_latest, confirmation_status)
-                select ?, v.id, ?, incoming.price,
-                    case when incoming.price > 0 and cp.margin_percent >= 0 and cp.margin_percent < 100
-                         then round(incoming.price::numeric(32,12) * 100 / (100 - cp.margin_percent), 2) end,
-                    ?, ?, 'PRESENT'
+                    source_stock, stock_reported_in_latest, confirmation_status)
+                select ?, v.id, ?, ?, ?, ?, 'PRESENT'
                 from catalog_variants v
-                cross join (select cast(? as numeric(12,2)) as price) incoming
                 join catalog_company_products cp on cp.product_id = v.product_id and cp.company_id = ?
                 where v.external_code = ?
                 on conflict (company_id, variant_id) do update set
                     supplier_id = excluded.supplier_id,
                     source_price = coalesce(excluded.source_price, catalog_company_variants.source_price),
-                    sale_price = case when excluded.source_price is not null
-                                      and excluded.source_price is distinct from catalog_company_variants.source_price
-                                      then excluded.sale_price else catalog_company_variants.sale_price end,
                     source_stock = coalesce(excluded.source_stock, catalog_company_variants.source_stock),
                     stock_reported_in_latest = excluded.stock_reported_in_latest,
                     confirmation_status = excluded.confirmation_status,
@@ -142,12 +135,24 @@ public class XbzCatalogWriteRepository {
                 """, catalog.variants(), BATCH_SIZE, (statement, item) -> {
             statement.setLong(1, company);
             statement.setLong(2, supplier);
-            statement.setObject(3, item.stock(), Types.BIGINT);
-            statement.setBoolean(4, item.stock() != null);
-            statement.setBigDecimal(5, item.price());
+            statement.setBigDecimal(3, item.price());
+            statement.setObject(4, item.stock(), Types.BIGINT);
+            statement.setBoolean(5, item.stock() != null);
             statement.setLong(6, company);
             statement.setString(7, item.code());
         });
+        jdbc.update("""
+                update catalog_company_products cp
+                set sale_price = round(costs.origin * 100 / (100 - cp.margin_percent), 2)
+                from (
+                    select v.product_id, max(cv.source_price)::numeric(32, 12) as origin
+                    from catalog_company_variants cv join catalog_variants v on v.id = cv.variant_id
+                    where cv.company_id = ? and not cv.hidden and cv.source_price > 0 and v.external_code is not null
+                    group by v.product_id
+                ) costs
+                where cp.company_id = ? and cp.product_id = costs.product_id
+                  and cp.margin_percent >= 0 and cp.margin_percent < 100
+                """, company, company);
         return products.size();
     }
 

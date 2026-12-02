@@ -210,9 +210,8 @@ public class CustomerOrderService {
     private ManualProductService.ResolvedVariant resolveVariant(long company, long id, boolean activeOnly) {
         CatalogVariant variant = variants.findForOrder(company, id, activeOnly)
                 .orElseThrow(() -> new NotFoundException("Produto não encontrado"));
-        String name = variant.getName() != null ? variant.getName() : variant.getProduct().getName();
-        return new ManualProductService.ResolvedVariant(
-                variant, variant.getReference(), name != null ? name : variant.getProduct().getReference());
+        var label = variants.orderLabel(company, id);
+        return new ManualProductService.ResolvedVariant(variant, label.getReference(), label.getName());
     }
 
     private Map<Long, Deque<Snapshot>> snapshotsByVariant(List<OrderItem> items) {

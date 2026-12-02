@@ -66,8 +66,8 @@ class OrderCatalogSelectionIntegrationTest extends CatalogIntegrationSupport {
         var prices = call(owner.token(), HttpMethod.GET, pricing, null).getBody();
         assertThat(prices.path("marginPercent").decimalValue()).isEqualByComparingTo("20");
         assertThat(variant(prices, "PED-1-REF").path("salePrice").decimalValue()).isEqualByComparingTo("100");
-        assertThat(variant(prices, "PED-2-REF").path("salePrice").decimalValue()).isEqualByComparingTo("50");
-        assertThat(variant(prices, "PED-3-REF").path("salePrice").isNull()).isTrue();
+        assertThat(variant(prices, "PED-2-REF").path("salePrice").decimalValue()).isEqualByComparingTo("100");
+        assertThat(variant(prices, "PED-3-REF").path("salePrice").decimalValue()).isEqualByComparingTo("100");
 
         var edited = call(owner.token(), HttpMethod.PUT, order, request(owner, first, 125));
         assertThat(edited.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -159,14 +159,14 @@ class OrderCatalogSelectionIntegrationTest extends CatalogIntegrationSupport {
         var owner = fixture();
         long id = createProduct(owner, "CAN-017", "Caneca", BigDecimal.TEN, "Canecas").path("id").asLong();
         jdbc.update("""
-                update catalog_company_variants set sale_price = null where company_id = ? and variant_id = ?
+                update catalog_company_products set sale_price = null where company_id = ? and product_id = (select product_id from catalog_variants where id = ?)
                 """, owner.company(), id);
         assertThat(call(owner.token(), HttpMethod.POST, "/api/orders", request(owner, id, 12))
                 .getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(call(owner.token(), HttpMethod.POST, "/api/orders", request(owner, id, 20))
                 .getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(jdbc.queryForObject("""
-                select sale_price from catalog_company_variants where company_id = ? and variant_id = ?
+                select sale_price from catalog_company_products where company_id = ? and product_id = (select product_id from catalog_variants where id = ?)
                 """, BigDecimal.class, owner.company(), id)).isEqualByComparingTo("12");
     }
 

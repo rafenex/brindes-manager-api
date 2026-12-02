@@ -74,7 +74,7 @@ class XbzCatalogSchedulerIntegrationTest extends XbzCatalogTestFixtures {
         assertThat(commercial(eligible, "001", "source_price")).isEqualByComparingTo("80");
         assertThat(commercial(eligible, "001", "source_stock")).isEqualByComparingTo("7");
         assertThat(commercial(eligible, "001", "sale_price")).isEqualByComparingTo("100");
-        assertThat(commercial(eligible, "018-NOVA", "sale_price")).isEqualByComparingTo("50");
+        assertThat(commercial(eligible, "018-NOVA", "sale_price")).isEqualByComparingTo("100");
         assertThat(commercial(eligible, "018-PRODUTO", "sale_price")).isNull();
         assertThat(jdbc.queryForObject("""
                 select cp.margin_percent from catalog_company_products cp join catalog_products p on p.id = cp.product_id
@@ -136,8 +136,9 @@ class XbzCatalogSchedulerIntegrationTest extends XbzCatalogTestFixtures {
 
     private BigDecimal commercial(Tenant tenant, String code, String column) {
         return jdbc.queryForObject("""
-                select cv.%s from catalog_company_variants cv join catalog_variants v on v.id = cv.variant_id
+                select %s from catalog_company_variants cv join catalog_variants v on v.id = cv.variant_id
+                join catalog_company_products cp on cp.product_id = v.product_id and cp.company_id = cv.company_id
                 where cv.company_id = ? and v.external_code = ?
-                """.formatted(column), BigDecimal.class, tenant.company(), code);
+                """.formatted(("sale_price".equals(column) ? "cp." : "cv.") + column), BigDecimal.class, tenant.company(), code);
     }
 }

@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class CatalogPricingIntegrationTest extends CatalogIntegrationSupport {
 
     @Test
-    void previewsInitialPricingAndEditsByVariantWithoutCrossingCompanies() {
+    void previewsAndEditsOneProductPriceWithoutCrossingCompanies() {
         var first = tenant();
         var second = tenant();
         simulator.body = """
@@ -33,8 +33,8 @@ class CatalogPricingIntegrationTest extends CatalogIntegrationSupport {
         var input = Map.of("version", version, "marginPercent", 20);
         JsonNode preview = call(token, HttpMethod.POST, route, input).getBody();
         assertPrice(preview, "PR-1", "100");
-        assertPrice(preview, "PR-2", "50");
-        assertThat(variant(preview, "PR-3").path("salePrice").isNull()).isTrue();
+        assertPrice(preview, "PR-2", "100");
+        assertPrice(preview, "PR-3", "100");
         assertThat(call(token, HttpMethod.GET, route, null).getBody().path("marginPercent").isNull()).isTrue();
 
         var saved = call(token, HttpMethod.PUT, route, input);
@@ -48,7 +48,7 @@ class CatalogPricingIntegrationTest extends CatalogIntegrationSupport {
         assertThat(edited.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(edited.getBody().path("marginPercent").decimalValue()).isEqualByComparingTo("36");
         assertPrice(edited.getBody(), "PR-1", "125");
-        assertPrice(edited.getBody(), "PR-2", "62.50");
+        assertPrice(edited.getBody(), "PR-2", "125");
         assertThat(call(token, HttpMethod.POST, route, Map.of("version", edited.getBody().path("version").asText(),
                 "marginPercent", 100)).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(call(second.user().token(), HttpMethod.GET, route, null).getBody().path("marginPercent").isNull())
@@ -73,9 +73,9 @@ class CatalogPricingIntegrationTest extends CatalogIntegrationSupport {
         assertThat(call(token, HttpMethod.PUT, route, stale).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         JsonNode refreshed = call(token, HttpMethod.GET, route, null).getBody();
         assertPrice(refreshed, "PR-1", "156.25");
-        assertPrice(refreshed, "PR-2", "62.50");
-        assertPrice(refreshed, "PR-3", "12.50");
-        assertPrice(refreshed, "PR-4", "25.00");
+        assertPrice(refreshed, "PR-2", "156.25");
+        assertPrice(refreshed, "PR-3", "156.25");
+        assertPrice(refreshed, "PR-4", "156.25");
         assertThat(call(second.user().token(), HttpMethod.GET, route, null).getBody().path("marginPercent").isNull())
                 .isTrue();
     }

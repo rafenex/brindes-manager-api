@@ -77,8 +77,9 @@ class CatalogIsolationIntegrationTest extends CatalogIntegrationSupport {
                 where cp.company_id = ? and p.owner_company_id = ?
                 """, Long.class, second.company(), first.company())).isZero();
         assertThat(jdbc.queryForObject("""
-                select cv.sale_price from catalog_company_variants cv
+                select cp.sale_price from catalog_company_variants cv
                 join catalog_variants v on v.id = cv.variant_id
+                join catalog_company_products cp on cp.product_id = v.product_id and cp.company_id = cv.company_id
                 where cv.company_id = ? and v.reference = 'ISO-2'
                 """, BigDecimal.class, second.company())).isEqualByComparingTo("22.0");
     }

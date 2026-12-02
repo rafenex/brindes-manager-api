@@ -65,9 +65,9 @@ public class CatalogPricingService {
         }
         if ("MANUAL".equals(variant.getProduct().getSource())) {
             jdbc.update("""
-                    update catalog_company_variants set sale_price = ?, updated_at = now()
-                    where company_id = ? and variant_id = ? and sale_price is null
-                    """, price, company, variant.getId());
+                    update catalog_company_products set sale_price = ?, updated_at = now()
+                    where company_id = ? and product_id = ? and sale_price is null
+                    """, price, company, variant.getProduct().getId());
             return;
         }
 
@@ -91,28 +91,19 @@ public class CatalogPricingService {
 
     private void persist(long company, long group, Pricing result) {
         jdbc.update("""
-                update catalog_company_products set margin_percent = ?, updated_at = now()
+                update catalog_company_products set margin_percent = ?, sale_price = ?, updated_at = now()
                 where company_id = ? and product_id = ?
-                """, result.marginPercent(), company, group);
-        jdbc.batchUpdate("""
-                update catalog_company_variants set sale_price = ?, updated_at = now()
-                where company_id = ? and variant_id = ?
-                """, result.variants(), 500, (statement, variant) -> {
-            statement.setBigDecimal(1, variant.salePrice());
-            statement.setLong(2, company);
-            statement.setLong(3, variant.id());
-        });
+                """, result.marginPercent(), result.variants().getFirst().salePrice(), company, group);
     }
-
     private Pricing read(long company, long group, boolean lock) {
         var rows = jdbc.query("""
                 select cp.margin_percent, v.id, v.name,
-                       coalesce(v.reference, p.reference) as reference, cv.source_price, cv.sale_price
+                       coalesce(cv.display_reference, v.reference, p.reference) as reference, cv.source_price, cp.sale_price
                 from catalog_company_products cp
                 join catalog_products p on p.id = cp.product_id
                 join catalog_variants v on v.product_id = p.id
                 join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
-                where cp.company_id = ? and p.id = ? and p.source = 'XBZ'
+                where cp.company_id = ? and p.id = ? and p.source = 'XBZ' and not cv.hidden
                 order by v.id
                 """ + (lock ? " for update of v, cv" : ""), (rs, row) -> new Row(rs.getBigDecimal("margin_percent"),
                 new Variant(rs.getLong("id"), rs.getString("name"),
@@ -145,31 +136,34 @@ public class CatalogPricingService {
             throw new BusinessException("Nenhuma variação tem preço de origem positivo");
         }
 
-        BigDecimal margin = byMargin ? request.marginPercent() : deriveMargin(current, request);
+        BigDecimal origin = current.variants().stream().map(Variant::sourcePrice)
+                .filter(CatalogPricingService::positive).max(BigDecimal::compareTo).orElseThrow();
+        BigDecimal price = request.salePrice();
+        if (byPrice && (current.variants().stream().noneMatch(v -> v.id() == request.variantId())
+                || price.compareTo(origin) < 0 || price.compareTo(PRICE_LIMIT) >= 0
+                || price.stripTrailingZeros().scale() > 2)) {
+            throw new BusinessException("Informe um preço de venda válido, com centavos e igual ou superior ao maior custo");
+        }
+        BigDecimal margin = byMargin ? request.marginPercent()
+                : calculateMargin(origin, price);
         if (margin.signum() < 0 || margin.compareTo(HUNDRED) >= 0 || margin.stripTrailingZeros().scale() > 4) {
             throw new BusinessException("Informe uma margem entre 0 e 100%, com até quatro casas e abaixo de 100%");
         }
-
-        var variants = current.variants().stream().map(variant -> {
-            BigDecimal price = null;
-            if (positive(variant.sourcePrice())) {
-                price = byPrice && variant.id() == request.variantId() ? request.salePrice()
-                        : variant.sourcePrice().multiply(HUNDRED).divide(HUNDRED.subtract(margin), 2, RoundingMode.HALF_UP);
-            }
-            return new Variant(variant.id(), variant.name(), variant.reference(), variant.sourcePrice(), price);
-        }).toList();
+        BigDecimal salePrice = byPrice ? price
+                : origin.multiply(HUNDRED).divide(HUNDRED.subtract(margin), 2, RoundingMode.HALF_UP);
+        if (salePrice.compareTo(PRICE_LIMIT) >= 0) {
+            throw new BusinessException("Preço de venda acima do limite");
+        }
+        var variants = current.variants().stream()
+                .map(v -> new Variant(v.id(), v.name(), v.reference(), v.sourcePrice(), salePrice))
+                .toList();
         return new Pricing(current.version(), margin, variants);
     }
-
-    private BigDecimal deriveMargin(Pricing current, Request request) {
-        BigDecimal origin = current.variants().stream().filter(v -> v.id() == request.variantId())
-                .map(Variant::sourcePrice).filter(CatalogPricingService::positive).findFirst()
-                .orElseThrow(() -> new BusinessException("Escolha uma variação com preço de origem positivo"));
-        BigDecimal price = request.salePrice();
-        if (price.compareTo(origin) < 0 || price.compareTo(PRICE_LIMIT) >= 0 || price.stripTrailingZeros().scale() > 2) {
-            throw new BusinessException("Informe um preço de venda válido, com centavos e igual ou superior à origem");
+    static BigDecimal calculateMargin(BigDecimal origin, BigDecimal salePrice) {
+        if (origin == null || origin.signum() < 0 || !positive(salePrice)) {
+            return null;
         }
-        return price.subtract(origin).multiply(HUNDRED).divide(price, 4, RoundingMode.HALF_UP);
+        return salePrice.subtract(origin).multiply(HUNDRED).divide(salePrice, 4, RoundingMode.HALF_UP);
     }
 
     private static boolean positive(BigDecimal value) {

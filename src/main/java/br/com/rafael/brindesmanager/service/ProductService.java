@@ -26,7 +26,7 @@ public class ProductService {
     private static final String XBZ_PRODUCT = """
             from catalog_variants v
             join catalog_products p on p.id = v.product_id and p.source = 'XBZ'
-            join catalog_company_variants cv on cv.variant_id = v.id
+            join catalog_company_variants cv on cv.variant_id = v.id and not cv.hidden
             """;
 
     @Transactional

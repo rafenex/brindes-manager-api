@@ -17,11 +17,11 @@ public class CatalogQueryRepository {
 
     public record Group(Long id, String source, String reference, String name, String description,
                         Boolean active, Long categoryId, String categoryName,
-                        BigDecimal marginPercent) {}
+                        BigDecimal marginPercent, List<String> imageUrls) {}
 
     public record Variant(Long id, @JsonIgnore String externalCode, String reference, String name, String description,
                           String primaryColor, String secondaryColor, String sourceCategory,
-                          String imageUrl, BigDecimal height, BigDecimal width,
+                          String imageUrl, List<String> imageUrls, String size, BigDecimal height, BigDecimal width,
                           BigDecimal depth, Boolean active, BigDecimal sourcePrice, BigDecimal salePrice,
                           Long stockQuantity, Boolean available, String confirmationStatus, String supplierName) {}
 
@@ -59,9 +59,12 @@ public class CatalogQueryRepository {
         args.add(company);
         var rows = jdbc.query("""
                 with matching as (
-                    select p.id, p.source, p.reference, coalesce(p.name, p.reference) as display_name,
-                           p.description, p.active, c.id as category_id, c.name as category_name,
-                           cp.margin_percent
+                    select p.id, p.source, coalesce(cp.display_reference, p.reference) as reference,
+                           coalesce(cp.display_name, p.name, p.reference) as display_name,
+                           case when cp.display_name is null then p.description else cp.display_description end as description,
+                           p.active, c.id as category_id, c.name as category_name,
+                           cp.margin_percent, case when cp.image_urls is not null then
+                               array(select jsonb_array_elements_text(cp.image_urls)) end as images
                 """ + FROM + filter.sql() + """
                 ), page as (
                     select * from matching
@@ -79,7 +82,7 @@ public class CatalogQueryRepository {
             Group group = id == null ? null : new Group(id, rs.getString("source"),
                     rs.getString("reference"), rs.getString("display_name"), rs.getString("description"),
                     rs.getBoolean("active"), rs.getObject("category_id", Long.class), rs.getString("category_name"),
-                    rs.getBigDecimal("margin_percent"));
+                    rs.getBigDecimal("margin_percent"), imageUrls(rs));
             return new PageRow(rs.getLong("total"), group, XbzCatalogSyncRepository.readSummary(rs));
         }, args.toArray());
         return new GroupPage(rows.getFirst().total(), rows.stream().map(PageRow::group)
@@ -100,20 +103,33 @@ public class CatalogQueryRepository {
                     with page_variants as materialized (
                         select * from catalog_variants where product_id = any (?)
                     )
-                    select v.product_id, v.id, v.external_code, v.reference, v.name, v.description, v.primary_color,
-                           v.secondary_color, v.source_category, v.image_url,
+                    select v.product_id, v.id, v.external_code,
+                           case when cv.simple then coalesce(cp.display_reference, p.reference)
+                                when cv.edited then coalesce(cv.display_reference, cp.display_reference, p.reference)
+                                else v.reference end as reference,
+                           case when cv.simple or v.external_code is null then coalesce(cp.display_name, p.name, v.name)
+                                else v.name end as name, v.description,
+                           case when cv.edited then cv.color else v.primary_color end as primary_color,
+                           v.secondary_color, v.source_category,
+                           case when cv.simple and cp.image_urls is not null then cp.image_urls->>0
+                                when cv.image_urls is null then v.image_url else cv.image_urls->>0 end as image_url,
+                           case when cv.simple and cp.image_urls is not null then array(select jsonb_array_elements_text(cp.image_urls))
+                                when cv.image_urls is null and v.image_url is not null then array[v.image_url]
+                                else array(select jsonb_array_elements_text(cv.image_urls)) end as images, cv.size,
                            v.height, v.width, v.depth, v.active,
-                           cv.source_price, cv.sale_price, cv.confirmation_status,
+                           cv.source_price, cp.sale_price, cv.confirmation_status,
                            s.name as supplier_name,
                            case when cv.confirmation_status = 'CONFIRMED_ABSENT' then 0
                                 when cv.confirmation_status = 'PRESENT' and cv.stock_reported_in_latest
                                 then greatest(cv.source_stock, 0) end as stock_quantity
                     from page_variants v
                     join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
+                    join catalog_products p on p.id = v.product_id
+                    join catalog_company_products cp on cp.product_id = p.id and cp.company_id = cv.company_id
                     left join suppliers s on s.id = cv.supplier_id and s.company_id = cv.company_id
-                    """ + (activeOnly ? " where v.active" : " where true")
+                    """ + " where not cv.hidden" + (activeOnly ? " and v.active" : "")
                     + (supplierId != null ? " and s.id = ?" : "") + """
-                     order by v.product_id, v.external_code nulls last, v.reference nulls last, v.id
+                     order by v.product_id, v.external_code nulls last, v.id
                     """);
             statement.setArray(1, connection.createArrayOf("bigint", ids));
             statement.setLong(2, company);
@@ -127,7 +143,7 @@ public class CatalogQueryRepository {
                     rs.getString("reference"), rs.getString("name"), rs.getString("description"),
                     rs.getString("primary_color"), rs.getString("secondary_color"),
                     rs.getString("source_category"),
-                    rs.getString("image_url"), rs.getBigDecimal("height"), rs.getBigDecimal("width"),
+                    rs.getString("image_url"), imageUrls(rs), rs.getString("size"), rs.getBigDecimal("height"), rs.getBigDecimal("width"),
                     rs.getBigDecimal("depth"), rs.getBoolean("active"), rs.getBigDecimal("source_price"),
                     rs.getBigDecimal("sale_price"), stock, stock == null ? null : stock > 0,
                     rs.getString("confirmation_status"), rs.getString("supplier_name"));
@@ -144,7 +160,7 @@ public class CatalogQueryRepository {
                  or (p.source = 'XBZ' and p.id in (
                      select visible.product_id from catalog_variants visible
                      join catalog_company_variants commercial on commercial.variant_id = visible.id
-                     where commercial.company_id = ?
+                     where commercial.company_id = ? and not commercial.hidden
                  )))
                 """);
         arguments.add(company);
@@ -155,7 +171,7 @@ public class CatalogQueryRepository {
             conditions.add("""
                     exists (select 1 from catalog_variants v
                             join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
-                            where v.product_id = p.id
+                            where v.product_id = p.id and not cv.hidden
                     """ + (activeOnly ? " and v.active" : "") + (supplierId != null ? """
                              and cv.supplier_id in (select s.id from suppliers s where s.id = ?
                                                     and s.company_id = cp.company_id)
@@ -166,13 +182,13 @@ public class CatalogQueryRepository {
         }
         if (query != null && !query.isBlank()) {
             conditions.add("""
-                    (strpos(lower(coalesce(p.name, p.reference)), lower(?)) > 0
-                     or strpos(lower(p.reference), lower(?)) > 0
+                    (strpos(lower(coalesce(cp.display_name, p.name, p.reference)), lower(?)) > 0
+                     or strpos(lower(coalesce(cp.display_reference, p.reference)), lower(?)) > 0
                      or p.id in (select sv.product_id from catalog_variants sv
                                 join catalog_company_variants scv on scv.variant_id = sv.id
                                     and scv.company_id = ?
-                                where strpos(lower(sv.name), lower(?)) > 0
-                                   or strpos(lower(sv.reference), lower(?)) > 0 or sv.external_code = ?))
+                                where not scv.hidden and (strpos(lower(sv.name), lower(?)) > 0
+                                   or strpos(lower(coalesce(scv.display_reference, sv.reference)), lower(?)) > 0 or sv.external_code = ?)))
                     """);
             arguments.add(query);
             arguments.add(query);
@@ -190,14 +206,7 @@ public class CatalogQueryRepository {
             arguments.add(categoryId);
         }
         if (priced != null) {
-            conditions.add("""
-                    (p.id in (
-                        select v.product_id from catalog_company_variants cv
-                        join catalog_variants v on v.id = cv.variant_id
-                        where cv.company_id = ? and cv.sale_price is not null
-                    )) = ?
-                    """);
-            arguments.add(company);
+            conditions.add("(cp.sale_price is not null) = ?");
             arguments.add(priced);
         }
         return new Filter(" where " + String.join(" and ", conditions), arguments);
@@ -208,6 +217,11 @@ public class CatalogQueryRepository {
         arguments.add(company);
         arguments.addAll(filterArguments);
         return arguments;
+    }
+
+    private static List<String> imageUrls(java.sql.ResultSet rs) throws java.sql.SQLException {
+        var images = rs.getArray("images");
+        return images == null ? null : List.of((String[]) images.getArray());
     }
 
     private record Filter(String sql, List<Object> arguments) {}

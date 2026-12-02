@@ -28,7 +28,7 @@ class XbzCatalogSyncPreservationIntegrationTest extends CatalogIntegrationSuppor
                 "select id from catalog_variants where external_code = 'P1'", Long.class);
         jdbc.update("update catalog_company_products set margin_percent = 25 where company_id = ?",
                 tenant.company());
-        jdbc.update("update catalog_company_variants set sale_price = 99.90 where company_id = ? and variant_id = ?",
+        jdbc.update("update catalog_company_products set sale_price = 99.90 where company_id = ? and product_id = (select product_id from catalog_variants where id = ?)",
                 tenant.company(), variantId);
 
         long manualVariant = createProduct(token, "MAN-1", "Produto manual", new BigDecimal("7.00"), "Manuais")
@@ -51,7 +51,7 @@ class XbzCatalogSyncPreservationIntegrationTest extends CatalogIntegrationSuppor
                     select product_id from catalog_variants where id = ?)
                 """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("25");
         assertThat(jdbc.queryForObject("""
-                select sale_price from catalog_company_variants where company_id = ? and variant_id = ?
+                select sale_price from catalog_company_products where company_id = ? and product_id = (select product_id from catalog_variants where id = ?)
                 """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("102.67");
         assertThat(jdbc.queryForObject("""
                 select source_price from catalog_company_variants where company_id = ? and variant_id = ?
@@ -65,7 +65,7 @@ class XbzCatalogSyncPreservationIntegrationTest extends CatalogIntegrationSuppor
                 where source = 'MANUAL' and owner_company_id = ? and reference = 'MAN-1' and active
                 """, Long.class, tenant.company())).isEqualTo(1L);
         assertThat(jdbc.queryForObject("""
-                select sale_price from catalog_company_variants where company_id = ? and variant_id = ?
+                select sale_price from catalog_company_products where company_id = ? and product_id = (select product_id from catalog_variants where id = ?)
                 """, BigDecimal.class, tenant.company(), manualVariant)).isEqualByComparingTo("7.00");
         assertThat(jdbc.queryForObject("""
                 select count(*) from order_items

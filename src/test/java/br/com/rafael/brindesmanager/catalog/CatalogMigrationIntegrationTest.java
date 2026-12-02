@@ -54,15 +54,22 @@ class CatalogMigrationIntegrationTest extends CatalogIntegrationSupport {
                 // Replay V20 with the columns that existed before V25.
                 jdbc.execute("alter table xbz_catalog_variant add column subcategory text");
                 jdbc.execute("alter table catalog_variants add column source_subcategory text");
+                jdbc.execute("alter table catalog_company_variants add column sale_price numeric(18, 2)");
                 backfill();
                 backfill();
+                jdbc.update("""
+                        update catalog_company_products cp set sale_price = cv.sale_price
+                        from catalog_company_variants cv join catalog_variants v on v.id = cv.variant_id
+                        where v.product_id = cp.product_id and cv.company_id = cp.company_id and cp.company_id = ?
+                        """, fixture.company());
+                jdbc.execute("alter table catalog_company_variants drop column sale_price");
                 jdbc.execute("alter table catalog_variants drop column source_subcategory");
                 jdbc.execute("alter table xbz_catalog_variant drop column subcategory");
             });
 
             var manual = jdbc.queryForMap("""
                     select p.id, p.source, v.id as variant_id, v.legacy_product_id,
-                           cv.sale_price, cp.company_id
+                           cp.sale_price, cp.company_id
                     from catalog_products p
                     join catalog_variants v on v.product_id = p.id
                     join catalog_company_variants cv on cv.variant_id = v.id

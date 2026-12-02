@@ -73,12 +73,13 @@ public class ManualProductService {
         String sql = """
                 select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,
                        p.category_id, c.name as category_name, p.created_at, p.updated_at,
-                       cv.sale_price as base_price
+                       cp.sale_price as base_price
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
                 left join categories c on c.id = p.category_id
-                join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
-                where v.owner_company_id = ? and p.source = 'MANUAL' and v.active and p.active
+                join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
+                join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
+                where v.owner_company_id = ? and p.source = 'MANUAL' and v.active and p.active and not cv.hidden
                 """ + (categoryId == null ? "" : " and p.category_id = ?\n")
                 + " order by lower(coalesce(p.name, p.reference)), p.reference";
         Object[] args = categoryId == null
@@ -93,12 +94,13 @@ public class ManualProductService {
         return jdbc.query("""
                 select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,
                        p.category_id, c.name as category_name, p.created_at, p.updated_at,
-                       cv.sale_price as base_price
+                       cp.sale_price as base_price
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
                 left join categories c on c.id = p.category_id
-                join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
-                where v.id = ? and v.owner_company_id = ? and p.source = 'MANUAL' and v.active and p.active
+                join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
+                join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
+                where v.id = ? and v.owner_company_id = ? and p.source = 'MANUAL' and v.active and p.active and not cv.hidden
                 """, (rs, row) -> response(rs), companyId, id, companyId).stream().findFirst()
                 .orElseThrow(() -> new NotFoundException("Produto não encontrado"));
     }
@@ -126,10 +128,10 @@ public class ManualProductService {
             throw new ProductReferenceConflictException(request.reference());
         }
         jdbc.update("""
-                update catalog_company_variants
+                update catalog_company_products
                 set sale_price = ?, updated_at = now()
-                where company_id = ? and variant_id = ?
-                """, request.basePrice(), companyId, id);
+                where company_id = ? and product_id = ?
+                """, request.basePrice(), companyId, current.productId());
 
         return findById(id);
     }
@@ -152,10 +154,11 @@ public class ManualProductService {
     public List<ProductDropdownResponse> findAllDropdown() {
         Long companyId = currentUserService.getCurrentCompanyId();
         return jdbc.query("""
-                select v.id as variant_id, p.reference, p.name, p.active, cv.sale_price as base_price
+                select v.id as variant_id, p.reference, p.name, p.active, cp.sale_price as base_price
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
-                join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
+                join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
+                join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
                 where v.owner_company_id = ? and p.source = 'MANUAL'
                 order by lower(coalesce(p.name, p.reference)), p.reference
                 """, (rs, row) -> new ProductDropdownResponse(
@@ -170,13 +173,14 @@ public class ManualProductService {
         String sql = """
                 select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,
                        p.category_id, c.name as category_name, p.created_at, p.updated_at,
-                       cv.sale_price as base_price
+                       cp.sale_price as base_price
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
                 left join categories c on c.id = p.category_id
-                join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
+                join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
+                join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
                 where v.id = ? and v.owner_company_id = ? and p.source = 'MANUAL'
-                """ + (activeOnly ? " and v.active and p.active" : "");
+                """ + (activeOnly ? " and v.active and p.active and not cv.hidden" : "");
         return jdbc.query(sql, (rs, row) -> row(rs), companyId, id, companyId).stream().findFirst()
                 .orElseThrow(() -> new NotFoundException("Produto não encontrado"));
     }
@@ -222,16 +226,13 @@ public class ManualProductService {
 
     private void link(Long companyId, Long productId, Long variantId, BigDecimal salePrice) {
         jdbc.update("""
-                insert into catalog_company_products (company_id, product_id)
-                values (?, ?) on conflict (company_id, product_id) do nothing
-                """, companyId, productId);
+                insert into catalog_company_products (company_id, product_id, sale_price)
+                values (?, ?, ?) on conflict (company_id, product_id) do nothing
+                """, companyId, productId, salePrice);
         jdbc.update("""
-                insert into catalog_company_variants (company_id, variant_id, supplier_id, source_price, sale_price,
-                                                      source_stock, stock_reported_in_latest, confirmation_status)
-                values (?, ?, null, null, ?, null, false, 'PRESENT')
-                on conflict (company_id, variant_id) do update
-                set sale_price = excluded.sale_price, updated_at = now()
-                """, companyId, variantId, salePrice);
+                insert into catalog_company_variants (company_id, variant_id, simple, confirmation_status)
+                values (?, ?, true, 'PRESENT')
+                """, companyId, variantId);
     }
 
     private ProductResponse response(ManualRow row) {
