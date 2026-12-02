@@ -1,6 +1,7 @@
 package br.com.rafael.brindesmanager.repository;
 
 import br.com.rafael.brindesmanager.repository.XbzCatalogSyncRepository.Summary;
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -17,7 +18,7 @@ public class CatalogQueryRepository {
     public record Group(Long id, String source, String reference, String name, String description,
                         Boolean active, String categoryName, BigDecimal marginPercent) {}
 
-    public record Variant(Long id, String externalCode, String reference, String name, String description,
+    public record Variant(Long id, @JsonIgnore String externalCode, String reference, String name, String description,
                           String primaryColor, String secondaryColor, String sourceCategory,
                           String sourceSubcategory, String imageUrl, BigDecimal height, BigDecimal width,
                           BigDecimal depth, Boolean active, BigDecimal sourcePrice, BigDecimal salePrice,
@@ -40,7 +41,12 @@ public class CatalogQueryRepository {
     }
 
     public GroupPage groups(long company, String query, String source, Boolean priced, int size, long offset) {
-        var filter = filter(company, query, source, priced);
+        return groups(company, query, source, priced, size, offset, false, null);
+    }
+
+    public GroupPage groups(long company, String query, String source, Boolean priced, int size, long offset,
+                            boolean activeOnly, Long supplierId) {
+        var filter = filter(company, query, source, priced, activeOnly, supplierId);
         List<Object> args = arguments(company, filter.arguments());
         args.add(size);
         args.add(offset);
@@ -73,6 +79,10 @@ public class CatalogQueryRepository {
     }
 
     public List<GroupVariant> variants(long company, List<Group> groups) {
+        return variants(company, groups, false, null);
+    }
+
+    public List<GroupVariant> variants(long company, List<Group> groups, boolean activeOnly, Long supplierId) {
         if (groups.isEmpty()) {
             return List.of();
         }
@@ -93,10 +103,15 @@ public class CatalogQueryRepository {
                     from page_variants v
                     join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
                     left join suppliers s on s.id = cv.supplier_id and s.company_id = cv.company_id
-                    order by v.product_id, v.external_code nulls last, v.reference nulls last, v.id
+                    """ + (activeOnly ? " where v.active" : " where true")
+                    + (supplierId != null ? " and s.id = ?" : "") + """
+                     order by v.product_id, v.external_code nulls last, v.reference nulls last, v.id
                     """);
             statement.setArray(1, connection.createArrayOf("bigint", ids));
             statement.setLong(2, company);
+            if (supplierId != null) {
+                statement.setLong(3, supplierId);
+            }
             return statement;
         }, (rs, row) -> {
             Long stock = rs.getObject("stock_quantity", Long.class);
@@ -112,7 +127,8 @@ public class CatalogQueryRepository {
         });
     }
 
-    private Filter filter(long company, String query, String source, Boolean priced) {
+    private Filter filter(long company, String query, String source, Boolean priced,
+                          boolean activeOnly, Long supplierId) {
         var conditions = new ArrayList<String>();
         var arguments = new ArrayList<Object>();
         conditions.add("""
@@ -124,6 +140,22 @@ public class CatalogQueryRepository {
                  )))
                 """);
         arguments.add(company);
+        if (activeOnly) {
+            conditions.add("p.active");
+        }
+        if (activeOnly || supplierId != null) {
+            conditions.add("""
+                    exists (select 1 from catalog_variants v
+                            join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
+                            where v.product_id = p.id
+                    """ + (activeOnly ? " and v.active" : "") + (supplierId != null ? """
+                             and cv.supplier_id in (select s.id from suppliers s where s.id = ?
+                                                    and s.company_id = cp.company_id)
+                            """ : "") + ")");
+            if (supplierId != null) {
+                arguments.add(supplierId);
+            }
+        }
         if (query != null && !query.isBlank()) {
             conditions.add("""
                     (strpos(lower(coalesce(p.name, p.reference)), lower(?)) > 0
@@ -131,11 +163,13 @@ public class CatalogQueryRepository {
                      or p.id in (select sv.product_id from catalog_variants sv
                                 join catalog_company_variants scv on scv.variant_id = sv.id
                                     and scv.company_id = ?
-                                where strpos(lower(sv.name), lower(?)) > 0 or sv.external_code = ?))
+                                where strpos(lower(sv.name), lower(?)) > 0
+                                   or strpos(lower(sv.reference), lower(?)) > 0 or sv.external_code = ?))
                     """);
             arguments.add(query);
             arguments.add(query);
             arguments.add(company);
+            arguments.add(query);
             arguments.add(query);
             arguments.add(query);
         }

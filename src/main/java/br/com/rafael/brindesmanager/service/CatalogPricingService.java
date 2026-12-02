@@ -1,5 +1,6 @@
 package br.com.rafael.brindesmanager.service;
 
+import br.com.rafael.brindesmanager.entity.CatalogVariant;
 import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -23,7 +24,7 @@ public class CatalogPricingService {
     private final JdbcTemplate jdbc;
 
     public record Request(String version, BigDecimal marginPercent, Long variantId, BigDecimal salePrice) {}
-    public record Variant(long id, String name, String externalCode, BigDecimal sourcePrice, BigDecimal salePrice) {}
+    public record Variant(long id, String name, String reference, BigDecimal sourcePrice, BigDecimal salePrice) {}
     public record Pricing(String version, BigDecimal marginPercent, List<Variant> variants) {}
     private record Row(BigDecimal margin, Variant variant) {}
 
@@ -39,10 +40,7 @@ public class CatalogPricingService {
 
     @Transactional
     public Pricing save(long company, long group, Request request) {
-        jdbc.update("""
-                insert into catalog_syncs (company_id) values (?) on conflict (company_id) do nothing
-                """, company);
-        jdbc.queryForObject("select company_id from catalog_syncs where company_id = ? for update", Long.class, company);
+        lockCompany(company);
         if (jdbc.queryForList("""
                 select p.id from catalog_products p join catalog_company_products cp on cp.product_id = p.id
                 where cp.company_id = ? and p.id = ? and p.source = 'XBZ' for update of p
@@ -50,7 +48,48 @@ public class CatalogPricingService {
             throw new NotFoundException("Produto integrado não encontrado");
         }
 
-        Pricing result = calculate(read(company, group, true), request);
+        persist(company, group, calculate(read(company, group, true), request));
+        return read(company, group, false);
+    }
+
+    void lockCompany(long company) {
+        jdbc.update("""
+                insert into catalog_syncs (company_id) values (?) on conflict (company_id) do nothing
+                """, company);
+        jdbc.queryForObject("select company_id from catalog_syncs where company_id = ? for update", Long.class, company);
+    }
+
+    void initializeFromOrder(long company, CatalogVariant variant, BigDecimal price) {
+        if (!positive(price) || price.compareTo(PRICE_LIMIT) >= 0 || price.stripTrailingZeros().scale() > 2) {
+            return;
+        }
+        if ("MANUAL".equals(variant.getProduct().getSource())) {
+            jdbc.update("""
+                    update catalog_company_variants set sale_price = ?, updated_at = now()
+                    where company_id = ? and variant_id = ? and sale_price is null
+                    """, price, company, variant.getId());
+            return;
+        }
+
+        long group = variant.getProduct().getId();
+        Pricing current = read(company, group, false);
+        if (current.marginPercent() != null || current.variants().stream().anyMatch(v -> v.salePrice() != null)) {
+            return;
+        }
+        Pricing result;
+        try {
+            result = calculate(current, new Request(current.version(), null, variant.getId(), price));
+        } catch (BusinessException ex) {
+            // The order price remains valid when it cannot establish catalog pricing.
+            return;
+        }
+        if (result.variants().stream().noneMatch(v -> v.salePrice() != null
+                && v.salePrice().compareTo(PRICE_LIMIT) >= 0)) {
+            persist(company, group, result);
+        }
+    }
+
+    private void persist(long company, long group, Pricing result) {
         jdbc.update("""
                 update catalog_company_products set margin_percent = ?, updated_at = now()
                 where company_id = ? and product_id = ?
@@ -63,12 +102,12 @@ public class CatalogPricingService {
             statement.setLong(2, company);
             statement.setLong(3, variant.id());
         });
-        return read(company, group, false);
     }
 
     private Pricing read(long company, long group, boolean lock) {
         var rows = jdbc.query("""
-                select cp.margin_percent, v.id, v.name, v.external_code, cv.source_price, cv.sale_price
+                select cp.margin_percent, v.id, v.name,
+                       coalesce(v.reference, p.reference) as reference, cv.source_price, cv.sale_price
                 from catalog_company_products cp
                 join catalog_products p on p.id = cp.product_id
                 join catalog_variants v on v.product_id = p.id
@@ -76,8 +115,8 @@ public class CatalogPricingService {
                 where cp.company_id = ? and p.id = ? and p.source = 'XBZ'
                 order by v.id
                 """ + (lock ? " for update of v, cv" : ""), (rs, row) -> new Row(rs.getBigDecimal("margin_percent"),
-                new Variant(rs.getLong("id"), rs.getString("name"), rs.getString("external_code"),
-                        rs.getBigDecimal("source_price"), rs.getBigDecimal("sale_price"))), company, group);
+                new Variant(rs.getLong("id"), rs.getString("name"),
+                        rs.getString("reference"), rs.getBigDecimal("source_price"), rs.getBigDecimal("sale_price"))), company, group);
         if (rows.isEmpty()) {
             throw new NotFoundException("Produto integrado não encontrado");
         }
@@ -117,7 +156,7 @@ public class CatalogPricingService {
                 price = byPrice && variant.id() == request.variantId() ? request.salePrice()
                         : variant.sourcePrice().multiply(HUNDRED).divide(HUNDRED.subtract(margin), 2, RoundingMode.HALF_UP);
             }
-            return new Variant(variant.id(), variant.name(), variant.externalCode(), variant.sourcePrice(), price);
+            return new Variant(variant.id(), variant.name(), variant.reference(), variant.sourcePrice(), price);
         }).toList();
         return new Pricing(current.version(), margin, variants);
     }

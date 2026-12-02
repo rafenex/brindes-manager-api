@@ -18,9 +18,9 @@ class CatalogPricingIntegrationTest extends CatalogIntegrationSupport {
         var first = tenant();
         var second = tenant();
         simulator.body = """
-                [{"CodigoAmigavel":"PRICING","CodigoXbz":"PR-1","PrecoVenda":80},
-                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-2","PrecoVenda":40},
-                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-3"}]
+                [{"CodigoAmigavel":"PRICING","CodigoXbz":"PR-1","CodigoComposto":"PR-1","PrecoVenda":80},
+                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-2","CodigoComposto":"PR-2","PrecoVenda":40},
+                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-3","CodigoComposto":"PR-3"}]
                 """;
         assertThat(sync(first).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(sync(second).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -63,10 +63,10 @@ class CatalogPricingIntegrationTest extends CatalogIntegrationSupport {
         assertThat(catalog(token, "?priced=true&source=XBZ&q=PRICING&size=1&page=1").path("items").isEmpty()).isTrue();
 
         simulator.body = """
-                [{"CodigoAmigavel":"PRICING","CodigoXbz":"PR-1","PrecoVenda":100},
-                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-2"},
-                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-3","PrecoVenda":8},
-                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-4","PrecoVenda":16}]
+                [{"CodigoAmigavel":"PRICING","CodigoXbz":"PR-1","CodigoComposto":"PR-1","PrecoVenda":100},
+                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-2","CodigoComposto":"PR-2"},
+                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-3","CodigoComposto":"PR-3","PrecoVenda":8},
+                 {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-4","CodigoComposto":"PR-4","PrecoVenda":16}]
                 """;
         assertThat(sync(first).getStatusCode()).isEqualTo(HttpStatus.OK);
         var stale = Map.of("version", edited.getBody().path("version").asText(), "marginPercent", 20);
@@ -96,7 +96,7 @@ class CatalogPricingIntegrationTest extends CatalogIntegrationSupport {
 
     private JsonNode variant(JsonNode group, String code) {
         for (JsonNode variant : group.path("variants")) {
-            if (code.equals(variant.path("externalCode").asText())) return variant;
+            if (code.equals(variant.path("reference").asText())) return variant;
         }
         throw new AssertionError("Variação ausente: " + code);
     }

@@ -166,23 +166,6 @@ public class ManualProductService {
                         rs.getBoolean("active")), companyId, companyId);
     }
 
-    @Transactional(readOnly = true)
-    public ResolvedVariant findActiveForOrder(Long id) {
-        return resolved(currentUserService.getCurrentCompanyId(), id, true);
-    }
-
-    @Transactional(readOnly = true)
-    public ResolvedVariant findForEdit(Long id) {
-        return resolved(currentUserService.getCurrentCompanyId(), id, false);
-    }
-
-    private ResolvedVariant resolved(Long companyId, Long id, boolean activeOnly) {
-        ManualRow row = requireRow(companyId, id, activeOnly);
-        CatalogVariant variant = variants.findById(row.variantId())
-                .orElseThrow(() -> new NotFoundException("Produto não encontrado"));
-        return new ResolvedVariant(variant, row.reference(), row.name());
-    }
-
     private ManualRow requireRow(Long companyId, Long id, boolean activeOnly) {
         String sql = """
                 select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,

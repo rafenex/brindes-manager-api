@@ -35,17 +35,27 @@ public class CatalogQueryService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page read(long company, int page, int size, String query, String source, Boolean priced) {
+        return read(company, page, size, query, source, priced, false, null);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page read(long company, int page, int size, String query, String source, Boolean priced,
+                     boolean orderSelection, Long supplierId) {
         if (page < 0 || size < 1 || size > 100) {
             throw new BusinessException("Paginação inválida");
         }
         String normalizedSource = normalizeSource(source);
         String search = query == null ? "" : query.strip();
         long offset = (long) page * size;
-        var groupPage = priced == null ? catalog.groups(company, search, normalizedSource, size, offset)
+        var groupPage = orderSelection || supplierId != null
+                ? catalog.groups(company, search, normalizedSource, priced, size, offset, orderSelection, supplierId)
+                : priced == null ? catalog.groups(company, search, normalizedSource, size, offset)
                 : catalog.groups(company, search, normalizedSource, priced, size, offset);
         var groups = groupPage.groups();
         var variants = new HashMap<Long, List<Variant>>();
-        for (var result : catalog.variants(company, groups)) {
+        var matchingVariants = orderSelection || supplierId != null
+                ? catalog.variants(company, groups, orderSelection, supplierId) : catalog.variants(company, groups);
+        for (var result : matchingVariants) {
             variants.computeIfAbsent(result.productId(), ignored -> new ArrayList<>()).add(result.variant());
         }
         var items = groups.stream().map(group -> new Item(group.id(), group.source(), group.reference(),

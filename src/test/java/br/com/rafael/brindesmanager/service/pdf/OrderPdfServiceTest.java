@@ -118,8 +118,8 @@ class OrderPdfServiceTest {
     void displaysPendingPriceAndTotalsAlongsideKnownValues() throws Exception {
         CatalogProduct product = CatalogProduct.builder().name("Caneca").reference("CAN").source("MANUAL").build();
         CatalogVariant variant = CatalogVariant.builder().product(product).name("Caneca").reference("CAN").build();
-        order.addItem(OrderItem.builder().catalogVariant(variant).quantity(1).build());
-        order.addItem(OrderItem.builder().catalogVariant(variant).quantity(2)
+        order.addItem(OrderItem.builder().catalogVariant(variant).productReference("CAN").productName("Caneca").quantity(1).build());
+        order.addItem(OrderItem.builder().catalogVariant(variant).productReference("CAN").productName("Caneca").quantity(2)
                 .unitPrice(BigDecimal.TEN).totalPrice(BigDecimal.valueOf(20)).build());
         order.setTotalAmount(null);
 

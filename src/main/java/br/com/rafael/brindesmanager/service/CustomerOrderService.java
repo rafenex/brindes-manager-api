@@ -15,6 +15,7 @@ import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.CategoryNameConflictException;
 import br.com.rafael.brindesmanager.exception.ProductReferenceConflictException;
+import br.com.rafael.brindesmanager.repository.CatalogVariantRepository;
 import br.com.rafael.brindesmanager.repository.CustomerOrderRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
@@ -45,6 +46,8 @@ public class CustomerOrderService {
     private final CustomerService customerService;
     private final ManualProductService manualProductService;
     private final CategoryService categoryService;
+    private final CatalogVariantRepository variants;
+    private final CatalogPricingService pricing;
 
     @Transactional
     public CustomerOrderResponse create(CreateCustomerOrderRequest request) {
@@ -62,12 +65,17 @@ public class CustomerOrderService {
                 .notes(request.notes())
                 .build();
 
+        long company = currentUserService.getCurrentCompanyId();
+        if (request.items().stream().anyMatch(item -> item.unitPrice() != null)) {
+            pricing.lockCompany(company);
+        }
         Map<String, ManualProductService.ResolvedVariant> products =
                 createCatalog(request.items(), request.productDrafts(), request.categoryDrafts());
         for (var item : request.items()) {
             ManualProductService.ResolvedVariant product = item.productId() == null
                     ? products.get(item.productDraftKey())
-                    : manualProductService.findActiveForOrder(item.productId());
+                    : resolveVariant(company, item.productId(), true);
+            pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
             addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription(),
                     product.reference(), product.name());
         }
@@ -173,6 +181,10 @@ public class CustomerOrderService {
                         request.customerId()
                 );
 
+        long company = currentUserService.getCurrentCompanyId();
+        if (request.items().stream().anyMatch(item -> item.unitPrice() != null)) {
+            pricing.lockCompany(company);
+        }
         Map<String, ManualProductService.ResolvedVariant> products =
                 createCatalog(request.items(), request.productDrafts(), request.categoryDrafts());
         Map<Long, Deque<Snapshot>> previous = snapshotsByVariant(order.getItems());
@@ -185,12 +197,22 @@ public class CustomerOrderService {
         for (var item : request.items()) {
             ManualProductService.ResolvedVariant product = item.productId() == null
                     ? products.get(item.productDraftKey())
-                    : manualProductService.findForEdit(item.productId());
+                    : resolveVariant(company, item.productId(),
+                            !previous.containsKey(item.productId()));
             Snapshot snapshot = nextSnapshot(previous, product);
+            pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
             addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription(),
                     snapshot.reference(), snapshot.name());
         }
         return saveOrder(order);
+    }
+
+    private ManualProductService.ResolvedVariant resolveVariant(long company, long id, boolean activeOnly) {
+        CatalogVariant variant = variants.findForOrder(company, id, activeOnly)
+                .orElseThrow(() -> new NotFoundException("Produto não encontrado"));
+        String name = variant.getName() != null ? variant.getName() : variant.getProduct().getName();
+        return new ManualProductService.ResolvedVariant(
+                variant, variant.getReference(), name != null ? name : variant.getProduct().getReference());
     }
 
     private Map<Long, Deque<Snapshot>> snapshotsByVariant(List<OrderItem> items) {
@@ -209,6 +231,9 @@ public class CustomerOrderService {
             return new Snapshot(product.reference(), product.name());
         }
         Snapshot previous = queue.removeFirst();
+        if (queue.isEmpty()) {
+            snapshots.remove(product.variant().getId());
+        }
         return new Snapshot(
                 previous.reference() != null ? previous.reference() : product.reference(),
                 previous.name() != null ? previous.name() : product.name());
@@ -329,17 +354,11 @@ public class CustomerOrderService {
 
     private OrderItemResponse toItemResponse(OrderItem item) {
         CatalogVariant variant = item.getCatalogVariant();
-        String reference = item.getProductReference() != null
-                ? item.getProductReference()
-                : variant.getReference() != null ? variant.getReference() : variant.getProduct().getReference();
-        String name = item.getProductName() != null
-                ? item.getProductName()
-                : variant.getName() != null ? variant.getName() : variant.getProduct().getName();
         return new OrderItemResponse(
                 item.getId(),
                 variant.getId(),
-                reference,
-                name,
+                item.getProductReference(),
+                item.getProductName(),
                 item.getQuantity(),
                 item.getUnitPrice(),
                 item.getTotalPrice(),

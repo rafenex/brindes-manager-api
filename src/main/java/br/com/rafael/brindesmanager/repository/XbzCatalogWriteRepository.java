@@ -17,7 +17,7 @@ public class XbzCatalogWriteRepository {
     public int upsert(long company, long supplier, Catalog catalog) {
         var products = new TreeMap<String, String>();
         for (var variant : catalog.variants()) {
-            products.merge(variant.reference(), variant.name() == null ? "" : variant.name(),
+            products.merge(variant.groupReference(), variant.name() == null ? "" : variant.name(),
                     (prior, current) -> prior.isEmpty() ? current : prior);
         }
         jdbc.batchUpdate("""
@@ -34,27 +34,29 @@ public class XbzCatalogWriteRepository {
                     description, primary_color, secondary_color, source_category, source_subcategory, image_url,
                     height, width, depth, active)
                 values ((select p.id from catalog_products p where p.source = 'XBZ' and lower(p.reference) = lower(?)),
-                    null, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, true)
+                    null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, true)
                 on conflict (external_code) where external_code is not null
                 do update set product_id = excluded.product_id, name = excluded.name,
+                    reference = coalesce(excluded.reference, catalog_variants.reference),
                     description = excluded.description, primary_color = excluded.primary_color,
                     secondary_color = excluded.secondary_color, source_category = excluded.source_category,
                     source_subcategory = excluded.source_subcategory, image_url = excluded.image_url,
                     height = excluded.height, width = excluded.width, depth = excluded.depth,
                     active = true, updated_at = now()
                 """, catalog.variants(), BATCH_SIZE, (statement, item) -> {
-            statement.setString(1, item.reference());
-            statement.setString(2, item.code());
-            statement.setString(3, item.name());
-            statement.setString(4, item.description());
-            statement.setString(5, item.primaryColor());
-            statement.setString(6, item.secondaryColor());
-            statement.setString(7, item.category());
-            statement.setString(8, item.subcategory());
-            statement.setString(9, item.imageUrl());
-            statement.setBigDecimal(10, item.height());
-            statement.setBigDecimal(11, item.width());
-            statement.setBigDecimal(12, item.depth());
+            statement.setString(1, item.groupReference());
+            statement.setString(2, item.commercialReference());
+            statement.setString(3, item.code());
+            statement.setString(4, item.name());
+            statement.setString(5, item.description());
+            statement.setString(6, item.primaryColor());
+            statement.setString(7, item.secondaryColor());
+            statement.setString(8, item.category());
+            statement.setString(9, item.subcategory());
+            statement.setString(10, item.imageUrl());
+            statement.setBigDecimal(11, item.height());
+            statement.setBigDecimal(12, item.width());
+            statement.setBigDecimal(13, item.depth());
         });
         String[] codes = catalog.variants().stream().map(Variant::code).toArray(String[]::new);
         jdbc.update(connection -> {

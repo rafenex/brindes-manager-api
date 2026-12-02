@@ -56,7 +56,7 @@ class CatalogIsolationIntegrationTest extends CatalogIntegrationSupport {
         assertThat(call(second.user().token(), HttpMethod.GET, "/api/catalog?q=A1", null).getBody()
                 .path("items").size()).isZero();
         assertThat(call(second.user().token(), HttpMethod.GET, "/api/catalog?source=XBZ", null).getBody()
-                .path("items").findValuesAsText("externalCode")).containsExactly("B1");
+                .path("items").get(0).path("reference").asText()).isEqualTo("GRUPO-B");
 
         assertThat(call(second.user().token(), HttpMethod.GET, "/api/products/" + firstVariant, null)
                 .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);

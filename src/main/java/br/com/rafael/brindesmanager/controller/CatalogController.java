@@ -22,9 +22,14 @@ public class CatalogController {
                                                           @RequestParam(defaultValue = "20") int size,
                                                           @RequestParam(required = false) String q,
                                                           @RequestParam(required = false) String source,
-                                                          @RequestParam(required = false) Boolean priced) {
+                                                          @RequestParam(required = false) Boolean priced,
+                                                          @RequestParam(defaultValue = "false") boolean orderSelection,
+                                                          @RequestParam(required = false) Long supplierId) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source, priced));
+                .body(orderSelection || supplierId != null
+                        ? catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source, priced,
+                                orderSelection, supplierId)
+                        : catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source, priced));
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)

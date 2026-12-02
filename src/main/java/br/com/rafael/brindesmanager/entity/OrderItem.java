@@ -35,10 +35,10 @@ public class OrderItem {
     @Column(nullable = false)
     private Integer quantity;
 
-    @Column(name = "unit_price", precision = 12, scale = 2)
+    @Column(name = "unit_price", precision = 18, scale = 2)
     private BigDecimal unitPrice;
 
-    @Column(name = "total_price", precision = 12, scale = 2)
+    @Column(name = "total_price", precision = 28, scale = 2)
     private BigDecimal totalPrice;
 
     @Column(name = "custom_description", length = 500)

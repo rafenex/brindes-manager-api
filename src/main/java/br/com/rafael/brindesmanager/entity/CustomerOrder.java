@@ -37,7 +37,7 @@ public class CustomerOrder {
     @Column(nullable = false, length = 30)
     private OrderStatus status;
 
-    @Column(precision = 12, scale = 2)
+    @Column(precision = 38, scale = 2)
     private BigDecimal totalAmount;
 
     @Column(length = 1000)

@@ -50,7 +50,7 @@ class CatalogQueryIntegrationTest extends CatalogIntegrationSupport {
         assertThat(call(token, HttpMethod.GET, "/api/catalog?q=caNeCa", null).getBody()
                 .path("items").size()).isEqualTo(2);
         assertThat(call(token, HttpMethod.GET, "/api/catalog?q=001", null).getBody().path("items").get(0)
-                .path("variants").toString()).contains("\"externalCode\":\"001\"");
+                .path("variants").get(0).has("externalCode")).isFalse();
 
         assertThat(call(token, HttpMethod.GET, "/api/catalog?source=xbz", null).getBody()
                 .path("totalItems").asLong()).isEqualTo(2);

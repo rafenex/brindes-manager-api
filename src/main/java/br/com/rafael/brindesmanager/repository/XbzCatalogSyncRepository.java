@@ -25,11 +25,14 @@ public class XbzCatalogSyncRepository {
 
     static final String SUMMARY_SQL = """
             select s.last_success_at, s.last_product_count,
-                (select count(*) from catalog_company_variants c
+                (with unconfirmed as materialized (
+                     select variant_id from catalog_company_variants
+                     where company_id = s.company_id and confirmation_status = 'UNCONFIRMED'
+                 )
+                 select count(*) from unconfirmed c
                  join catalog_variants v on v.id = c.variant_id
                  join catalog_products p on p.id = v.product_id
-                 where c.company_id = s.company_id and v.active and p.source = 'XBZ'
-                   and c.confirmation_status = 'UNCONFIRMED') as unconfirmed_count
+                 where v.active and p.source = 'XBZ') as unconfirmed_count
             from catalog_syncs s where s.company_id = ? and s.last_success_at is not null
             """;
 

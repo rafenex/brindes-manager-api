@@ -65,7 +65,7 @@ class XbzCatalogUpdateIntegrationTest extends XbzCatalogTestFixtures {
         UUID attempt = UUID.randomUUID();
         assertThat(publication.acquire(first.company(), attempt)).isTrue();
         try {
-            var variant = new XbzCatalogReader.Variant("001", "CANECA", "Caneca", null, null, null,
+            var variant = new XbzCatalogReader.Variant("001", "CANECA", null, "Caneca", null, null, null,
                     null, null, null, null, null, null, null, 4L);
             publication.publish(first.company(), first.supplier(), attempt,
                     new XbzCatalogReader.Catalog(List.of(variant), true));
