@@ -1,0 +1,10 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="Brindes Manager API" type="Application" factoryName="Application">
+    <option name="MAIN_CLASS_NAME" value="br.com.rafael.brindesmanager.BrindesmanagerApplication" />
+    <module name="brindesmanager" />
+    <option name="VM_PARAMETERS" value="-Djdk.httpclient.disableRetryConnect=true -Djdk.httpclient.redirects.retrylimit=1" />
+    <method v="2">
+      <option name="Make" enabled="true" />
+    </method>
+  </configuration>
+</component>

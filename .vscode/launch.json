@@ -1,0 +1,12 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "request": "launch",
+      "name": "Brindes Manager API",
+      "mainClass": "br.com.rafael.brindesmanager.BrindesmanagerApplication",
+      "vmArgs": "-Djdk.httpclient.disableRetryConnect=true -Djdk.httpclient.redirects.retrylimit=1"
+    }
+  ]
+}
