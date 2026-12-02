@@ -26,6 +26,17 @@ public class XbzRequestService {
         return new Result(outcome, quota.read(companyId));
     }
 
+    public record CatalogResult(XbzClient.Outcome outcome, XbzCatalogReader.Catalog catalog, boolean invalid,
+                                XbzQuotaService.Quota quota) {}
+
+    public CatalogResult download(long companyId, long supplierId, XbzCatalogReader reader) {
+        var reservation = reserve(companyId, supplierId);
+        if (reservation.preparedRequest() == null) {
+            return new CatalogResult(null, null, false, reservation.quota());
+        }
+        var download = client.download(reservation.preparedRequest(), reader);
+        return new CatalogResult(download.outcome(), download.catalog(), download.invalid(), quota.read(companyId));
+    }
     private XbzQuotaService.Reservation<XbzSettingsService.Credentials> reserve(long companyId, long supplierId) {
         try {
             return quota.reserve(companyId, () -> {

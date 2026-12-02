@@ -29,6 +29,7 @@ services:
       APP_JWT_SECRET: brindes-manager-api-secret-key-local-development-precisa-ter-tamanho-grande-123456789
       APP_JWT_EXPIRATION_MS: 86400000
       APP_XBZ_ENCRYPTION_KEY: ${APP_XBZ_ENCRYPTION_KEY:-}
+      APP_XBZ_CATALOG_TIMEOUT_SECONDS: ${APP_XBZ_CATALOG_TIMEOUT_SECONDS:-60}
     ports:
       - "8080:8080"
     networks:

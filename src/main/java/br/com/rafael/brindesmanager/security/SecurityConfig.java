@@ -59,7 +59,7 @@ public class SecurityConfig {
                 .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
                         new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED),
                         request -> request.getRequestURI().substring(request.getContextPath().length())
-                                .matches("/api/users/[^/]+"))
+                                .matches("/api/users/[^/]+|/api/suppliers/[^/]+/xbz/catalog/sync|/api/xbz/catalog"))
                         .defaultAuthenticationEntryPointFor(new Http403ForbiddenEntryPoint(), request -> true))
                 .authenticationProvider(authenticationProvider())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

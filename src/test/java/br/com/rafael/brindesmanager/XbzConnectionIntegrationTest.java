@@ -190,7 +190,7 @@ class XbzConnectionIntegrationTest extends SupplierIntegrationSupport {
             server.stop(0);
         }
 
-        private static SSLContext createTls() throws Exception {
+        static SSLContext createTls() throws Exception {
             Path directory = Files.createTempDirectory("xbz-tls-");
             Path keystore = directory.resolve("simulator.p12");
             char[] password = "test-store-password".toCharArray();

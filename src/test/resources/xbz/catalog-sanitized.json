@@ -1,0 +1,5 @@
+[
+  {"CodigoXbz":"001","CodigoAmigavel":"CANECA","Nome":"Caneca","Descricao":"Cerâmica","CorWebPrincipal":"Azul","Altura":8.25,"Largura":7,"Profundidade":7,"WebTipo":"Canecas","ImageLink":"https://example.test/caneca.png","PrecoVenda":12.34,"QuantidadeDisponivel":-5},
+  {"CodigoXbz":"002","CodigoAmigavel":"CANECA","Nome":"Caneca branca","QuantidadeDisponivel":8},
+  {"CodigoXbz":"003","CodigoAmigavel":"BOLSA","Nome":"Bolsa"}
+]

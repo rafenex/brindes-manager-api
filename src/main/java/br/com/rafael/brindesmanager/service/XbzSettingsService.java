@@ -75,7 +75,7 @@ public class XbzSettingsService {
                 cipher.decrypt(value.getToken(), companyId, supplierId, TOKEN));
     }
 
-    private void requireEligible(long companyId, long supplierId, boolean lock) {
+    void requireEligible(long companyId, long supplierId, boolean lock) {
         var match = lock
                 ? suppliers.findOneByIdAndCompanyId(supplierId, companyId)
                 : suppliers.findByIdAndCompanyId(supplierId, companyId);

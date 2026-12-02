@@ -6,13 +6,18 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.UriComponentsBuilder;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class XbzClient {
 
@@ -21,12 +26,21 @@ public class XbzClient {
     private static final Logger log = LoggerFactory.getLogger(XbzClient.class);
     private final HttpClient client;
     private final URI endpoint;
-    private final Duration timeout;
+    private final Duration testTimeout;
+    private final Duration catalogTimeout;
 
     public XbzClient(HttpClient client, URI endpoint, Duration timeout) {
+        this(client, endpoint, timeout, timeout);
+    }
+
+    public XbzClient(HttpClient client, URI endpoint, Duration testTimeout, Duration catalogTimeout) {
+        if (catalogTimeout.isZero() || catalogTimeout.isNegative()) {
+            throw new IllegalArgumentException("O timeout do catálogo XBZ deve ser positivo");
+        }
         this.client = client;
         this.endpoint = endpoint;
-        this.timeout = timeout;
+        this.testTimeout = testTimeout;
+        this.catalogTimeout = catalogTimeout;
     }
 
     void requireAvailable() {
@@ -43,34 +57,120 @@ public class XbzClient {
         }
     }
 
+    record Download(Outcome outcome, XbzCatalogReader.Catalog catalog, boolean invalid) {}
+
     Outcome test(XbzSettingsService.Credentials credentials) {
-        long started = System.nanoTime();
-        try {
+        return exchange(credentials, testTimeout, "test", HttpResponse.BodyHandlers.discarding(), (body, progress) -> null)
+                .outcome();
+    }
+
+    Download download(XbzSettingsService.Credentials credentials, XbzCatalogReader reader) {
+        return exchange(credentials, catalogTimeout, "catalog", info -> info.statusCode() == 200
+                        ? HttpResponse.BodySubscribers.ofInputStream()
+                        : HttpResponse.BodySubscribers.replacing(InputStream.nullInputStream()),
+                (body, progress) -> {
+                    try (body) {
+                        return reader.read(body, progress);
+                    }
+                });
+    }
+
+    @FunctionalInterface
+    private interface CatalogBody<T> {
+        XbzCatalogReader.Catalog read(T body, XbzCatalogReader.Progress progress) throws IOException;
+    }
+
+    private record Headers(int status, long receivedAt) {}
+
+    private static final class ExchangeMetrics {
+        final long started = System.nanoTime();
+        final XbzCatalogReader.Progress progress = new XbzCatalogReader.Progress();
+        volatile Headers headers;
+        volatile long catalogStarted;
+        volatile long catalogFinished;
+
+        void log(String operation, Download result, Throwable failure) {
+            Headers received = headers;
+            long reading = catalogStarted;
+            long finished = catalogFinished;
+            long now = System.nanoTime();
+            Long catalogMillis = reading == 0 ? null : millis((finished == 0 ? now : finished) - reading);
+            String stage = result.outcome() == Outcome.CONNECTED ? "complete"
+                    : failure == null ? "http_status"
+                    : received == null ? "awaiting_headers"
+                    : reading != 0 ? "catalog_read_and_parse" : "response_body";
+            if (result.outcome() == Outcome.CONNECTED) {
+                log.info("XBZ operation={} stage={} http_status={} headers_ms={} catalog_ms={} elapsed_ms={} bytes={} records={}",
+                        operation, stage, received.status(), millis(received.receivedAt() - started),
+                        catalogMillis, millis(now - started), progress.bytes, progress.records);
+            } else {
+                log.warn("XBZ operation={} stage={} http_status={} headers_ms={} catalog_ms={} elapsed_ms={} bytes={} records={} exception_type={} cause_type={}",
+                        operation, stage, received == null ? null : received.status(),
+                        received == null ? null : millis(received.receivedAt() - started),
+                        catalogMillis, millis(now - started), progress.bytes, progress.records,
+                        type(failure), failure == null ? null : type(failure.getCause()));
+            }
+        }
+
+        private static long millis(long nanos) {
+            return TimeUnit.NANOSECONDS.toMillis(nanos);
+        }
+
+        private static String type(Throwable error) {
+            return error == null ? null : error.getClass().getName();
+        }
+    }
+
+    private <T> Download exchange(XbzSettingsService.Credentials credentials, Duration timeout, String operation,
+                                  HttpResponse.BodyHandler<T> handler, CatalogBody<T> consumer) {
+        var metrics = new ExchangeMetrics();
+        var task = new FutureTask<>(() -> {
             URI uri = UriComponentsBuilder.fromUri(endpoint).queryParam("cnpj", "{cnpj}").queryParam("token", "{token}")
                     .encode().buildAndExpand(Map.of("cnpj", credentials.cnpj(), "token", credentials.token())).toUri();
             var request = HttpRequest.newBuilder(uri).timeout(timeout).GET().build();
-            var pending = client.sendAsync(request, HttpResponse.BodyHandlers.discarding());
+            var response = client.send(request, info -> {
+                metrics.headers = new Headers(info.statusCode(), System.nanoTime());
+                return handler.apply(info);
+            });
+            int status = response.statusCode();
+            if (status != 200 || "test".equals(operation)) return new Download(outcome(status), null, false);
+            metrics.catalogStarted = System.nanoTime();
             try {
-                int status = pending.get(timeout.toMillis(), TimeUnit.MILLISECONDS).statusCode();
-                log.debug("XBZ GetListaDeProdutos HTTP {} em {} ms", status,
-                        TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
-                return switch (status) {
-                    case 200 -> Outcome.CONNECTED;
-                    case 401 -> Outcome.AUTHENTICATION_REJECTED;
-                    case 403 -> Outcome.ACCESS_DENIED_OR_QUOTA;
-                    case 500 -> Outcome.PROVIDER_ERROR;
-                    default -> Outcome.COMMUNICATION_ERROR;
-                };
+                return new Download(Outcome.CONNECTED, consumer.read(response.body(), metrics.progress), false);
             } finally {
-                pending.cancel(true);
+                metrics.catalogFinished = System.nanoTime();
             }
+        });
+        Thread.startVirtualThread(task);
+        Throwable failure = null;
+        Download result;
+        try {
+            result = task.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
-        } catch (Exception exception) {
-            // Transport failures can contain the full request URI.
+            failure = exception;
+            result = new Download(Outcome.COMMUNICATION_ERROR, null, false);
+        } catch (ExecutionException exception) {
+            failure = exception.getCause();
+            result = failure instanceof XbzCatalogReader.InvalidCatalog
+                    ? new Download(null, null, true) : new Download(Outcome.COMMUNICATION_ERROR, null, false);
+        } catch (TimeoutException exception) {
+            failure = exception;
+            result = new Download(Outcome.COMMUNICATION_ERROR, null, false);
+        } finally {
+            task.cancel(true);
         }
-        log.debug("XBZ GetListaDeProdutos falha de comunicação após {} ms",
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started));
-        return Outcome.COMMUNICATION_ERROR;
+        metrics.log(operation, result, failure);
+        return result;
+    }
+
+    private static Outcome outcome(int status) {
+        return switch (status) {
+            case 200 -> Outcome.CONNECTED;
+            case 401 -> Outcome.AUTHENTICATION_REJECTED;
+            case 403 -> Outcome.ACCESS_DENIED_OR_QUOTA;
+            case 500 -> Outcome.PROVIDER_ERROR;
+            default -> Outcome.COMMUNICATION_ERROR;
+        };
     }
 }
