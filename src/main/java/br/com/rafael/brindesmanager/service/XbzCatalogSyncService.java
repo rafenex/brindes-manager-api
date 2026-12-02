@@ -42,7 +42,7 @@ public class XbzCatalogSyncService {
                         default -> "Falha de comunicação com a XBZ";
                     });
                 }
-                return new Result(repository.publish(company, attempt, result.catalog()), result.quota());
+                return new Result(repository.publish(company, supplier, attempt, result.catalog()), result.quota());
             } finally {
                 try {
                     repository.release(company, attempt);

@@ -51,6 +51,7 @@ public class CustomerOrder {
             cascade = CascadeType.ALL,
             orphanRemoval = true
     )
+    @OrderBy("id ASC")
     @Builder.Default
     private List<OrderItem> items = new ArrayList<>();
 

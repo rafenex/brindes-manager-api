@@ -16,15 +16,15 @@ import java.util.Map;
 import java.util.UUID;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-abstract class SupplierIntegrationSupport {
+public abstract class SupplierIntegrationSupport {
 
-    static final String PATH = "/api/suppliers";
+    public static final String PATH = "/api/suppliers";
 
-    @Autowired TestRestTemplate http;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired protected TestRestTemplate http;
+    @Autowired protected JdbcTemplate jdbc;
     private final List<Long> companies = new ArrayList<>();
 
-    AuthResponse register() {
+    public AuthResponse register() {
         String key = UUID.randomUUID().toString();
         var owner = http.postForObject("/api/auth/register", Map.of("name", "Pessoa de teste",
                 "companyName", key, "email", key + "@example.test", "password", "test-password"), AuthResponse.class);
@@ -32,12 +32,12 @@ abstract class SupplierIntegrationSupport {
         return owner;
     }
 
-    AuthResponse asRegularUser(AuthResponse owner) {
+    public AuthResponse asRegularUser(AuthResponse owner) {
         jdbc.update("update app_users set role = 'USER' where id = ?", owner.userId());
         return owner;
     }
 
-    long company(AuthResponse user) {
+    public long company(AuthResponse user) {
         return jdbc.queryForObject("select company_id from app_users where id = ?", Long.class, user.userId());
     }
 
@@ -50,7 +50,7 @@ abstract class SupplierIntegrationSupport {
         }
     }
 
-    <T> ResponseEntity<T> call(AuthResponse user, HttpMethod method, String path, Object body, Class<T> type) {
+    public <T> ResponseEntity<T> call(AuthResponse user, HttpMethod method, String path, Object body, Class<T> type) {
         var headers = new HttpHeaders();
         if (user != null) headers.setBearerAuth(user.token());
         if (method == HttpMethod.PATCH) {
@@ -61,11 +61,11 @@ abstract class SupplierIntegrationSupport {
         return http.exchange(path, method, new HttpEntity<>(body, headers), type);
     }
 
-    static Map<String, Object> request(String name, String type) {
+    public static Map<String, Object> request(String name, String type) {
         return Map.of("name", name, "integrationType", type);
     }
 
-    long seed(long company, String name, String type, boolean active) {
+    public long seed(long company, String name, String type, boolean active) {
         return jdbc.queryForObject("""
                 insert into suppliers(company_id, name, integration_type, active, created_at)
                 values (?, ?, ?, ?, ?) returning id

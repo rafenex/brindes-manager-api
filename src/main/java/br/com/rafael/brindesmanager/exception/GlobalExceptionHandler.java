@@ -57,6 +57,10 @@ public class GlobalExceptionHandler {
         for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
             if (cause instanceof org.hibernate.exception.ConstraintViolationException violation) {
                 String constraint = violation.getConstraintName();
+                if ("uk_catalog_products_manual_reference".equals(constraint)
+                        || "uk_catalog_variants_manual_reference".equals(constraint)) {
+                    return conflict("Já existe um produto com essa referência");
+                }
                 if ("uk_suppliers_company_active_xbz".equals(constraint)) {
                     return conflict("Já existe um fornecedor XBZ ativo nesta empresa");
                 }

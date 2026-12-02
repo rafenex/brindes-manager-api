@@ -151,8 +151,8 @@ public class OrderPdfService {
         addHeaderCell(table, "Total");
 
         for (OrderItem item : order.getItems()) {
-            addBodyCell(table, valueOrDash(item.getProduct().getReference()));
-            addBodyCell(table, valueOrDash(item.getProduct().getName()));
+            addBodyCell(table, valueOrDash(productReference(item)));
+            addBodyCell(table, valueOrDash(productName(item)));
             addBodyCell(table, valueOrDash(item.getCustomDescription()));
             addBodyCell(table, String.valueOf(item.getQuantity()));
             addBodyCell(table, formatCurrency(item.getUnitPrice()));
@@ -160,6 +160,36 @@ public class OrderPdfService {
         }
 
         document.add(table);
+    }
+
+    private String productReference(OrderItem item) {
+        if (item.getProductReference() != null) {
+            return item.getProductReference();
+        }
+        if (item.getCatalogVariant() == null) {
+            return null;
+        }
+        if (item.getCatalogVariant().getReference() != null) {
+            return item.getCatalogVariant().getReference();
+        }
+        return item.getCatalogVariant().getProduct() != null
+                ? item.getCatalogVariant().getProduct().getReference()
+                : null;
+    }
+
+    private String productName(OrderItem item) {
+        if (item.getProductName() != null) {
+            return item.getProductName();
+        }
+        if (item.getCatalogVariant() == null) {
+            return null;
+        }
+        if (item.getCatalogVariant().getName() != null) {
+            return item.getCatalogVariant().getName();
+        }
+        return item.getCatalogVariant().getProduct() != null
+                ? item.getCatalogVariant().getProduct().getName()
+                : null;
     }
 
     private void addTotals(Document document, CustomerOrder order) throws DocumentException {

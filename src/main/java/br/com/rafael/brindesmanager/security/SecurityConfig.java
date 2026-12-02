@@ -51,6 +51,9 @@ public class SecurityConfig {
                                 "/swagger-ui.html"
                         ).permitAll()
                         .requestMatchers("/api/users/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/products").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/products/*").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/products/*").hasRole("ADMIN")
                         .requestMatchers("/api/suppliers/*/xbz", "/api/suppliers/*/xbz/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/company/me/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/company/me/**").hasRole("ADMIN")
@@ -59,7 +62,8 @@ public class SecurityConfig {
                 .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
                         new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED),
                         request -> request.getRequestURI().substring(request.getContextPath().length())
-                                .matches("/api/users/[^/]+|/api/suppliers/[^/]+/xbz/catalog/sync|/api/xbz/catalog"))
+                                .matches("/api/users/[^/]+|/api/suppliers/[^/]+/xbz/catalog/sync"
+                                        + "|/api/xbz/catalog|/api/catalog"))
                         .defaultAuthenticationEntryPointFor(new Http403ForbiddenEntryPoint(), request -> true))
                 .authenticationProvider(authenticationProvider())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

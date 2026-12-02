@@ -18,14 +18,30 @@ class XbzCatalogInitialImportIntegrationTest extends XbzCatalogTestFixtures {
         simulator.body = simulator.body.replace("\n]", ",{\"CodigoXbz\":\"003\",\"CodigoAmigavel\":\"BOLSA\",\"Nome\":\"Bolsa\"}\n]");
         assertThat(sync(tenant).getStatusCode().value()).isEqualTo(200);
         assertThat(simulator.calls.get()).isEqualTo(1);
-        assertThat(jdbc.queryForObject("select count(*) from xbz_company_variant where company_id = ?", Long.class, tenant.company()))
-                .isEqualTo(3L);
-        assertThat(jdbc.queryForObject("select source_stock from xbz_company_variant where company_id = ? and codigo_xbz = '001'",
-                Long.class, tenant.company())).isEqualTo(-5);
-        assertThat(jdbc.queryForObject("select source_price from xbz_company_variant where company_id = ? and codigo_xbz = '001'",
-                java.math.BigDecimal.class, tenant.company())).isEqualByComparingTo("12.34");
-        assertThat(jdbc.queryForObject("select height from xbz_catalog_variant where codigo_xbz = '001'",
-                java.math.BigDecimal.class)).isEqualByComparingTo("8.25");
+        assertThat(jdbc.queryForObject("""
+                select count(*) from catalog_company_variants cv
+                join catalog_variants v on v.id = cv.variant_id
+                where cv.company_id = ?
+                """, Long.class, tenant.company())).isEqualTo(3L);
+        assertThat(jdbc.queryForObject("""
+                select cv.source_stock from catalog_company_variants cv
+                join catalog_variants v on v.id = cv.variant_id
+                where cv.company_id = ? and v.external_code = '001'
+                """, Long.class, tenant.company())).isEqualTo(-5);
+        assertThat(jdbc.queryForObject("""
+                select cv.source_price from catalog_company_variants cv
+                join catalog_variants v on v.id = cv.variant_id
+                where cv.company_id = ? and v.external_code = '001'
+                """, java.math.BigDecimal.class, tenant.company())).isEqualByComparingTo("12.34");
+        assertThat(jdbc.queryForObject("""
+                select v.height from catalog_variants v where v.external_code = '001'
+                """, java.math.BigDecimal.class)).isEqualByComparingTo("8.25");
+        assertThat(jdbc.queryForObject("""
+                select count(*) from xbz_company_variant where company_id = ?
+                """, Long.class, tenant.company())).isZero();
+        assertThat(jdbc.queryForObject("""
+                select count(*) from xbz_catalog_sync where company_id = ?
+                """, Long.class, tenant.company())).isZero();
         var connection = call(tenant.user(), HttpMethod.POST, tenant.path() + "/test", null, String.class);
         assertThat(connection.getBody()).contains("CONNECTED", "\"remaining\":22");
         assertThat(output.getAll()).doesNotContain("catalog-fictional-secret", "99000000000999", "Caneca branca");
@@ -36,7 +52,7 @@ class XbzCatalogInitialImportIntegrationTest extends XbzCatalogTestFixtures {
         var tenant = tenant();
         simulator.body = "[]";
         assertThat(sync(tenant).getStatusCode().value()).isEqualTo(502);
-        assertThat(jdbc.queryForObject("select last_success_at from xbz_catalog_sync where company_id = ?",
+        assertThat(jdbc.queryForObject("select last_success_at from catalog_syncs where company_id = ?",
                 java.time.OffsetDateTime.class, tenant.company())).isNull();
     }
 }

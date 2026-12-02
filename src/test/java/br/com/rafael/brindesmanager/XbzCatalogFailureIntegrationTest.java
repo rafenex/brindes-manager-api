@@ -35,16 +35,19 @@ class XbzCatalogFailureIntegrationTest extends XbzCatalogTestFixtures {
         assertThat(snapshot(tenant)).isEqualTo(before);
         assertThat(output.getAll()).containsPattern("operation=catalog stage=catalog_read_and_parse http_status=200 headers_ms=\\d+ catalog_ms=\\d+ elapsed_ms=\\d+ bytes=64 records=1 exception_type=java.util.concurrent.TimeoutException")
                 .doesNotContain("catalog-fictional-secret", "99000000000999", "Caneca branca");
-        jdbc.execute("alter table xbz_catalog_variant add constraint reject_test_variant check (codigo_xbz <> 'VOL-699') not valid");
+        jdbc.execute("alter table catalog_variants add constraint reject_test_variant check (external_code <> 'VOL-699') not valid");
         try {
             assertThat(sync(tenant).getStatusCode().value()).isEqualTo(503);
             assertThat(snapshot(tenant)).isEqualTo(before);
-            assertThat(jdbc.queryForObject("select count(*) from xbz_catalog_variant where codigo_xbz like 'VOL-%'", Long.class))
-                    .isZero();
+            assertThat(jdbc.queryForObject("""
+                    select count(*) from catalog_company_variants cv
+                    join catalog_variants v on v.id = cv.variant_id
+                    where cv.company_id = ? and v.external_code like 'VOL-%'
+                    """, Long.class, tenant.company())).isZero();
             assertThat(jdbc.queryForObject("select count(*) from xbz_request_reservations where company_id = ?",
                     Long.class, tenant.company())).isEqualTo(simulator.calls.get());
         } finally {
-            jdbc.execute("alter table xbz_catalog_variant drop constraint reject_test_variant");
+            jdbc.execute("alter table catalog_variants drop constraint reject_test_variant");
         }
     }
 
@@ -53,7 +56,7 @@ class XbzCatalogFailureIntegrationTest extends XbzCatalogTestFixtures {
         var tenant = tenant();
         simulator.onRequest = () -> assertThat(jdbc.queryForObject("""
                 select extract(epoch from attempt_expires_at - clock_timestamp())
-                from xbz_catalog_sync where company_id = ?
+                from catalog_syncs where company_id = ?
                 """, Double.class, tenant.company())).isBetween(145.0, 154.0);
         int bytes = simulator.body.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
         assertThat(sync(tenant).getStatusCode().value()).isEqualTo(200);
@@ -94,13 +97,13 @@ class XbzCatalogFailureIntegrationTest extends XbzCatalogTestFixtures {
             assertThat(jdbc.queryForObject("select count(*) from xbz_request_reservations where company_id = ?",
                     Long.class, tenant.company())).isEqualTo(1);
             var nextAttempt = java.util.UUID.randomUUID();
-            jdbc.update("update xbz_catalog_sync set attempt_id = ?, attempt_expires_at = now() + interval '1 minute' where company_id = ?",
+            jdbc.update("update catalog_syncs set attempt_id = ?, attempt_expires_at = now() + interval '1 minute' where company_id = ?",
                     nextAttempt, tenant.company());
             release.countDown();
             assertThat(first.get(5, TimeUnit.SECONDS).getStatusCode().value()).isEqualTo(409);
-            assertThat(jdbc.queryForObject("select attempt_id from xbz_catalog_sync where company_id = ?",
+            assertThat(jdbc.queryForObject("select attempt_id from catalog_syncs where company_id = ?",
                     java.util.UUID.class, tenant.company())).isEqualTo(nextAttempt);
-            jdbc.update("update xbz_catalog_sync set attempt_expires_at = clock_timestamp() - interval '1 minute' where company_id = ?",
+            jdbc.update("update catalog_syncs set attempt_expires_at = clock_timestamp() - interval '1 minute' where company_id = ?",
                     tenant.company());
             var next = CompletableFuture.supplyAsync(() -> sync(tenant));
             var parallel = CompletableFuture.supplyAsync(() -> sync(other));
@@ -112,9 +115,16 @@ class XbzCatalogFailureIntegrationTest extends XbzCatalogTestFixtures {
     }
 
     private List<Object> snapshot(Tenant tenant) {
-        return List.of(jdbc.queryForList("select * from xbz_catalog_product order by codigo_amigavel"),
-                jdbc.queryForList("select * from xbz_catalog_variant order by codigo_xbz"),
-                jdbc.queryForList("select * from xbz_company_variant where company_id = ? order by codigo_xbz", tenant.company()),
-                jdbc.queryForList("select last_success_at, last_product_count from xbz_catalog_sync where company_id = ?", tenant.company()));
+        return List.of(jdbc.queryForList("""
+                        select v.external_code, v.name, v.description, v.primary_color, v.secondary_color,
+                               v.source_category, v.source_subcategory, v.image_url, v.height, v.width, v.depth,
+                               cv.source_price, cv.source_stock, cv.stock_reported_in_latest, cv.confirmation_status
+                        from catalog_company_variants cv
+                        join catalog_variants v on v.id = cv.variant_id
+                        where cv.company_id = ? order by v.external_code
+                        """, tenant.company()),
+                jdbc.queryForList("""
+                        select last_success_at, last_product_count, supplier_id from catalog_syncs where company_id = ?
+                        """, tenant.company()));
     }
 }

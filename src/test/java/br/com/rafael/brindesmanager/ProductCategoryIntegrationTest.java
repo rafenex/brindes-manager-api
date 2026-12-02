@@ -29,6 +29,10 @@ class ProductCategoryIntegrationTest {
     @AfterEach
     void removeFixtures() {
         for (Long company : companies) {
+            jdbc.update("delete from catalog_company_variants where company_id = ?", company);
+            jdbc.update("delete from catalog_company_products where company_id = ?", company);
+            jdbc.update("delete from catalog_variants where owner_company_id = ?", company);
+            jdbc.update("delete from catalog_products where owner_company_id = ?", company);
             jdbc.update("delete from products where company_id = ?", company);
             jdbc.update("delete from categories where company_id = ?", company);
             jdbc.update("delete from app_users where company_id = ?", company);
@@ -83,8 +87,11 @@ class ProductCategoryIntegrationTest {
         Long company = companies.getFirst();
         assertThat(jdbc.queryForObject("select count(*) from categories where company_id = ?", Long.class, company))
                 .isEqualTo(1L);
+        assertThat(jdbc.queryForObject("""
+                select count(*) from catalog_products where source = 'MANUAL' and owner_company_id = ?
+                """, Long.class, company)).isEqualTo(1L);
         assertThat(jdbc.queryForObject("select count(*) from products where company_id = ?", Long.class, company))
-                .isEqualTo(1L);
+                .isZero();
     }
 
     private AuthResponse register() {

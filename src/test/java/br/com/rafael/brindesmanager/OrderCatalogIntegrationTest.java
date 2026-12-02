@@ -29,7 +29,12 @@ class OrderCatalogIntegrationTest {
     void clean() {
         for (Long company : companies) {
             jdbc.update("delete from order_items where order_id in (select id from customer_orders where company_id = ?)", company);
-            for (String table : List.of("customer_orders", "products", "categories", "customers", "app_users", "companies")) {
+            jdbc.update("delete from customer_orders where company_id = ?", company);
+            jdbc.update("delete from catalog_company_variants where company_id = ?", company);
+            jdbc.update("delete from catalog_company_products where company_id = ?", company);
+            jdbc.update("delete from catalog_variants where owner_company_id = ?", company);
+            jdbc.update("delete from catalog_products where owner_company_id = ?", company);
+            for (String table : List.of("products", "categories", "customers", "app_users", "companies")) {
                 jdbc.update("delete from " + table + " where " + (table.equals("companies") ? "id" : "company_id") + " = ?", company);
             }
         }
@@ -93,7 +98,7 @@ class OrderCatalogIntegrationTest {
                 "/api/orders/" + saved.getBody().path("id").asLong(), null);
         assertThat(reloaded.getBody().path("customerId").asLong()).isEqualTo(customerId);
         assertThat(count("customers", fixture)).isEqualTo(2);
-        assertThat(count("products", fixture)).isEqualTo(2);
+        assertThat(manualProducts(fixture)).isEqualTo(2);
         assertThat(count("categories", fixture)).isEqualTo(1);
     }
 
@@ -108,7 +113,7 @@ class OrderCatalogIntegrationTest {
         assertThat(items.get(0).path("productId")).isEqualTo(items.get(1).path("productId"));
         assertThat(created.getBody().path("totalAmount").isNull()).isTrue();
         assertThat(count("categories", fixture)).isEqualTo(1);
-        assertThat(count("products", fixture)).isEqualTo(2);
+        assertThat(manualProducts(fixture)).isEqualTo(2);
 
         var legacy = Map.of("customerId", fixture.customer(), "items",
                 List.of(Map.of("productId", items.get(0).path("productId").asLong(), "quantity", 1)));
@@ -117,7 +122,7 @@ class OrderCatalogIntegrationTest {
         var updated = call(fixture.token(), HttpMethod.PUT,
                 "/api/orders/" + legacyOrder.getBody().path("id").asLong(), legacy);
         assertThat(updated.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(count("products", fixture)).isEqualTo(2);
+        assertThat(manualProducts(fixture)).isEqualTo(2);
     }
 
     @Test
@@ -134,7 +139,7 @@ class OrderCatalogIntegrationTest {
 
         assertThat(call(fixture.token(), HttpMethod.PUT, path, body).getStatusCode())
                 .isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(count("products", fixture)).isEqualTo(1);
+        assertThat(manualProducts(fixture)).isEqualTo(1);
         assertThat(count("categories", fixture)).isEqualTo(1);
         assertThat(call(fixture.token(), HttpMethod.GET, path, null).getBody().path("items").size())
                 .isEqualTo(1);
@@ -145,7 +150,7 @@ class OrderCatalogIntegrationTest {
         assertThat(updated.getBody().path("items").size()).isEqualTo(2);
         assertThat(updated.getBody().path("items").findValuesAsText("productReference"))
                 .containsExactlyInAnyOrder("ORIGINAL", "NOVO");
-        assertThat(count("products", fixture)).isEqualTo(2);
+        assertThat(manualProducts(fixture)).isEqualTo(2);
         assertThat(count("categories", fixture)).isEqualTo(2);
     }
 
@@ -179,7 +184,7 @@ class OrderCatalogIntegrationTest {
         assertThat(call(other.token(), HttpMethod.POST, "/api/orders", Map.of("customerId", other.customer(),
                 "items", List.of(Map.of("productId", id, "quantity", 1)))).getStatusCode())
                 .isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(count("products", fixture)).isEqualTo(1);
+        assertThat(manualProducts(fixture)).isEqualTo(1);
         assertThat(count("categories", fixture)).isEqualTo(1);
         var foreignCustomer = Map.of("customerId", other.customer(),
                 "items", List.of(Map.of("productId", id, "quantity", 1)));
@@ -190,6 +195,12 @@ class OrderCatalogIntegrationTest {
                 "items", List.of(Map.of("productId", id, "quantity", 1)));
         assertThat(call(fixture.token(), HttpMethod.POST, "/api/orders", inactiveCustomer).getStatusCode())
                 .isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    private long manualProducts(Fixture fixture) {
+        return jdbc.queryForObject("""
+                select count(*) from catalog_products where source = 'MANUAL' and owner_company_id = ?
+                """, Long.class, fixture.company());
     }
 
     private long count(String table, Fixture fixture) {

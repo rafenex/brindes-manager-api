@@ -20,8 +20,9 @@ class XbzCatalogUpdateIntegrationTest extends XbzCatalogTestFixtures {
         assertThat(sync(first).getStatusCode().value()).isEqualTo(200);
         assertThat(sync(first).getStatusCode().value()).isEqualTo(200);
         assertThat(sync(second).getStatusCode().value()).isEqualTo(200);
-        assertThat(jdbc.queryForObject("select count(*) from xbz_catalog_variant where codigo_xbz in ('001','002','003')", Long.class))
-                .isEqualTo(3L);
+        assertThat(jdbc.queryForObject("""
+                select count(*) from catalog_variants where external_code in ('001','002','003')
+                """, Long.class)).isEqualTo(3L);
         long category = jdbc.queryForObject("""
                 insert into categories(company_id, name, active, created_at)
                 values (?, 'XBZ internal test', true, now()) returning id
@@ -37,8 +38,10 @@ class XbzCatalogUpdateIntegrationTest extends XbzCatalogTestFixtures {
                 """;
         assertThat(sync(first).getBody()).contains("\"unconfirmedVariantCount\":1");
         assertThat(sync(first).getBody()).contains("\"unconfirmedVariantCount\":1");
-        assertThat(jdbc.queryForObject("select codigo_amigavel from xbz_catalog_variant where codigo_xbz = '001'", String.class))
-                .isEqualTo("NOVA");
+        assertThat(jdbc.queryForObject("""
+                select p.reference from catalog_variants v join catalog_products p on p.id = v.product_id
+                where v.external_code = '001'
+                """, String.class)).isEqualTo("NOVA");
         assertThat(origin(first, "002")).containsEntry("confirmation_status", "UNCONFIRMED").containsEntry("source_stock", 8L);
         assertThat(origin(first, "001")).containsEntry("source_stock", 21L);
         assertThat((java.math.BigDecimal) origin(first, "001").get("source_price")).isEqualByComparingTo("25.50");
@@ -64,7 +67,8 @@ class XbzCatalogUpdateIntegrationTest extends XbzCatalogTestFixtures {
         try {
             var variant = new XbzCatalogReader.Variant("001", "CANECA", "Caneca", null, null, null,
                     null, null, null, null, null, null, null, 4L);
-            publication.publish(first.company(), attempt, new XbzCatalogReader.Catalog(List.of(variant), true));
+            publication.publish(first.company(), first.supplier(), attempt,
+                    new XbzCatalogReader.Catalog(List.of(variant), true));
         } finally {
             publication.release(first.company(), attempt);
         }
@@ -74,7 +78,11 @@ class XbzCatalogUpdateIntegrationTest extends XbzCatalogTestFixtures {
     }
 
     private java.util.Map<String, Object> origin(Tenant tenant, String code) {
-        return jdbc.queryForMap("select * from xbz_company_variant where company_id = ? and codigo_xbz = ?",
-                tenant.company(), code);
+        return jdbc.queryForMap("""
+                select cv.confirmation_status, cv.stock_reported_in_latest, cv.source_stock, cv.source_price
+                from catalog_company_variants cv
+                join catalog_variants v on v.id = cv.variant_id
+                where cv.company_id = ? and v.external_code = ?
+                """, tenant.company(), code);
     }
 }

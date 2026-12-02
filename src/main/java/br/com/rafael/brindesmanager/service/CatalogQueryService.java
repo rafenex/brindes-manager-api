@@ -1,0 +1,60 @@
+package br.com.rafael.brindesmanager.service;
+
+import br.com.rafael.brindesmanager.exception.BusinessException;
+import br.com.rafael.brindesmanager.repository.CatalogQueryRepository;
+import br.com.rafael.brindesmanager.repository.CatalogQueryRepository.Variant;
+import br.com.rafael.brindesmanager.repository.XbzCatalogSyncRepository.Summary;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+
+@Service
+@RequiredArgsConstructor
+public class CatalogQueryService {
+    public record Item(Long id, String source, String reference, String name, String description,
+                       Boolean active, String categoryName, BigDecimal marginPercent, List<Variant> variants) {}
+
+    public record Page(List<Item> items, int page, int size, long totalItems, Summary lastSync) {}
+
+    public static final String MANUAL = "MANUAL";
+    public static final String XBZ = "XBZ";
+
+    private final CatalogQueryRepository catalog;
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page read(long company, int page, int size, String query, String source) {
+        if (page < 0 || size < 1 || size > 100) {
+            throw new BusinessException("Paginação inválida");
+        }
+        String normalizedSource = normalizeSource(source);
+        String search = query == null ? "" : query.strip();
+        var groupPage = catalog.groups(company, search, normalizedSource, size, (long) page * size);
+        var groups = groupPage.groups();
+        var variants = new HashMap<Long, List<Variant>>();
+        for (var result : catalog.variants(company, groups)) {
+            variants.computeIfAbsent(result.productId(), ignored -> new ArrayList<>()).add(result.variant());
+        }
+        var items = groups.stream().map(group -> new Item(group.id(), group.source(), group.reference(),
+                group.name(), group.description(), group.active(), group.categoryName(), group.marginPercent(),
+                variants.getOrDefault(group.id(), List.of()))).toList();
+        return new Page(items, page, size, groupPage.total(), groupPage.lastSync());
+    }
+
+    private String normalizeSource(String source) {
+        if (source == null || source.isBlank()) {
+            return null;
+        }
+        String normalized = source.strip().toUpperCase(Locale.ROOT);
+        if (!MANUAL.equals(normalized) && !XBZ.equals(normalized)) {
+            throw new BusinessException("Origem inválida");
+        }
+        return normalized;
+    }
+}

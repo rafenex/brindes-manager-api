@@ -1,6 +1,6 @@
 package br.com.rafael.brindesmanager;
 
-import br.com.rafael.brindesmanager.repository.XbzCatalogQueryRepository;
+import br.com.rafael.brindesmanager.repository.CatalogQueryRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 
@@ -14,7 +14,7 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class XbzCatalogVolumeIntegrationTest extends XbzCatalogTestFixtures {
-    @MockitoSpyBean XbzCatalogQueryRepository readRepository;
+    @MockitoSpyBean CatalogQueryRepository readRepository;
 
     @Test
     void importsRealisticAndLargerCatalogsWithBoundedReads() throws Exception {
@@ -43,12 +43,25 @@ class XbzCatalogVolumeIntegrationTest extends XbzCatalogTestFixtures {
             }
             long elapsed = (System.nanoTime() - started) / 1_000_000;
             assertThat(simulator.calls.get()).isEqualTo(before + 1);
-            assertThat(jdbc.queryForObject("select count(*) from xbz_company_variant where company_id = ?", Long.class,
+            assertThat(jdbc.queryForObject("select count(*) from catalog_company_variants where company_id = ?", Long.class,
                     tenant.company())).isEqualTo(count);
             int groups = (count + 2) / 3;
             clearInvocations(readRepository);
+            long queryStarted = System.nanoTime();
             assertThat(query(tenant, "?size=20").getBody()).contains("\"totalItems\":" + groups);
+            long pageMillis = (System.nanoTime() - queryStarted) / 1_000_000;
+            queryStarted = System.nanoTime();
+            var found = query(tenant, "?q=VOL-1&size=20");
+            long searchMillis = (System.nanoTime() - queryStarted) / 1_000_000;
+            assertThat(found.getStatusCode().is2xxSuccessful()).isTrue();
+            assertThat(found.getBody()).contains("\"totalItems\":1", "\"externalCode\":\"VOL-1\"");
+            verify(readRepository).groups(tenant.company(), "", "XBZ", 20, 0);
+            verify(readRepository).groups(tenant.company(), "VOL-1", "XBZ", 20, 0);
             verify(readRepository).variants(eq(tenant.company()), argThat(list -> list.size() == 20));
+            verify(readRepository).variants(eq(tenant.company()), argThat(list -> list.size() == 1));
+            assertThat(pageMillis).as("page response in ms").isLessThan(1000);
+            assertThat(searchMillis).as("search response in ms").isLessThan(1000);
+            System.out.printf("CATALOG_READ records=%d page_ms=%d search_ms=%d%n", count, pageMillis, searchMillis);
             System.out.printf("XBZ_VOLUME records=%d groups=%d bytes=%d elapsed_ms=%d heap_peak_mib=%.1f heap_delta_mib=%.1f batch_capacity=500%n",
                     count, groups, bytes, elapsed, peak.get() / 1048576.0, (peak.get() - initial) / 1048576.0);
         }

@@ -32,9 +32,11 @@ import java.util.stream.IntStream;
 import static org.assertj.core.api.Assertions.assertThat;
 
 @Import(XbzCatalogTestFixtures.Configuration.class)
-abstract class XbzCatalogTestFixtures extends SupplierIntegrationSupport {
-    static final String CATALOG = "/api/xbz/catalog";
-    @Autowired Simulator simulator;
+@org.springframework.test.annotation.DirtiesContext(
+        classMode = org.springframework.test.annotation.DirtiesContext.ClassMode.BEFORE_CLASS)
+public abstract class XbzCatalogTestFixtures extends SupplierIntegrationSupport {
+    public static final String CATALOG = "/api/xbz/catalog";
+    @Autowired protected Simulator simulator;
     private final List<Long> tenants = new ArrayList<>();
 
     @DynamicPropertySource
@@ -60,19 +62,22 @@ abstract class XbzCatalogTestFixtures extends SupplierIntegrationSupport {
             jdbc.update("delete from products where company_id = ? and reference = 'XBZ-INTERNAL-TEST'", tenant);
             jdbc.update("delete from categories where company_id = ? and name = 'XBZ internal test'", tenant);
 
-            for (String table : List.of("xbz_company_variant", "xbz_catalog_sync", "xbz_settings", "xbz_request_reservations")) {
+            for (String table : List.of("catalog_company_variants", "catalog_company_products", "catalog_syncs",
+                    "xbz_company_variant", "xbz_catalog_sync", "xbz_settings", "xbz_request_reservations")) {
                 jdbc.update("delete from " + table + " where company_id = ?", tenant);
             }
         }
-        jdbc.update("delete from xbz_catalog_variant v where not exists (select 1 from xbz_company_variant c where c.codigo_xbz = v.codigo_xbz)");
-        jdbc.update("delete from xbz_catalog_product p where not exists (select 1 from xbz_catalog_variant v where v.codigo_amigavel = p.codigo_amigavel)");
+        jdbc.update("delete from catalog_variants v where v.external_code is not null"
+                + " and not exists (select 1 from catalog_company_variants c where c.variant_id = v.id)");
+        jdbc.update("delete from catalog_products p where p.source = 'XBZ'"
+                + " and not exists (select 1 from catalog_variants v where v.product_id = p.id)");
     }
 
-    record Tenant(AuthResponse user, long company, long supplier) {
-        String path() { return PATH + "/" + supplier + "/xbz"; }
+    public record Tenant(AuthResponse user, long company, long supplier) {
+        public String path() { return PATH + "/" + supplier + "/xbz"; }
     }
 
-    Tenant tenant() {
+    public Tenant tenant() {
         var user = register();
         long company = company(user);
         tenants.add(company);
@@ -83,15 +88,15 @@ abstract class XbzCatalogTestFixtures extends SupplierIntegrationSupport {
         return tenant;
     }
 
-    ResponseEntity<String> sync(Tenant tenant) {
+    protected ResponseEntity<String> sync(Tenant tenant) {
         return call(tenant.user(), HttpMethod.POST, tenant.path() + "/catalog/sync", null, String.class);
     }
 
-    ResponseEntity<String> query(Tenant tenant, String query) {
+    protected ResponseEntity<String> query(Tenant tenant, String query) {
         return call(tenant.user(), HttpMethod.GET, CATALOG + query, null, String.class);
     }
 
-    static String volume(int count) {
+    public static String volume(int count) {
         return IntStream.range(0, count).mapToObj(i ->
                 "{\"CodigoXbz\":\"VOL-" + i + "\",\"CodigoAmigavel\":\"GRP-" + (i / 3)
                         + "\",\"Nome\":\"Produto de volume\",\"PrecoVenda\":17.52,\"QuantidadeDisponivel\":17,\"Descricao\":\""
@@ -99,7 +104,7 @@ abstract class XbzCatalogTestFixtures extends SupplierIntegrationSupport {
     }
 
     @TestConfiguration
-    static class Configuration {
+    public static class Configuration {
         @Bean(destroyMethod = "close")
         Simulator catalogSimulator() throws Exception { return new Simulator(); }
 
@@ -113,15 +118,15 @@ abstract class XbzCatalogTestFixtures extends SupplierIntegrationSupport {
         }
     }
 
-    static class Simulator implements AutoCloseable {
+    public static class Simulator implements AutoCloseable {
         final javax.net.ssl.SSLContext tls;
         final HttpsServer server;
         final java.util.concurrent.ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
-        final AtomicInteger calls = new AtomicInteger();
-        volatile String body;
-        volatile int status;
-        volatile long delayMillis;
-        volatile Runnable onRequest = () -> {};
+        public final AtomicInteger calls = new AtomicInteger();
+        public volatile String body;
+        public volatile int status;
+        public volatile long delayMillis;
+        public volatile Runnable onRequest = () -> {};
 
         Simulator() throws Exception {
             tls = XbzConnectionIntegrationTest.Simulator.createTls();

@@ -14,31 +14,37 @@ public class XbzCatalogWriteRepository {
     private static final int BATCH_SIZE = 500;
     private final JdbcTemplate jdbc;
 
-    public int upsert(long company, Catalog catalog) {
+    public int upsert(long company, long supplier, Catalog catalog) {
         var products = new TreeMap<String, String>();
         for (var variant : catalog.variants()) {
             products.merge(variant.reference(), variant.name() == null ? "" : variant.name(),
                     (prior, current) -> prior.isEmpty() ? current : prior);
         }
         jdbc.batchUpdate("""
-                insert into xbz_catalog_product (codigo_amigavel, name) values (?, nullif(?, ''))
-                on conflict (codigo_amigavel) do update set name = excluded.name
+                insert into catalog_products (owner_company_id, source, reference, name, active)
+                values (null, 'XBZ', ?, nullif(?, ''), true)
+                on conflict (lower(reference)) where source = 'XBZ'
+                do update set name = excluded.name, active = true, updated_at = now()
                 """, products.entrySet(), BATCH_SIZE, (statement, item) -> {
             statement.setString(1, item.getKey());
             statement.setString(2, item.getValue());
         });
         jdbc.batchUpdate("""
-                insert into xbz_catalog_variant (codigo_xbz, codigo_amigavel, name, description, primary_color,
-                    secondary_color, category, subcategory, image_url, height, width, depth)
-                values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                on conflict (codigo_xbz) do update set codigo_amigavel = excluded.codigo_amigavel, name = excluded.name,
+                insert into catalog_variants (product_id, owner_company_id, reference, external_code, name,
+                    description, primary_color, secondary_color, source_category, source_subcategory, image_url,
+                    height, width, depth, active)
+                values ((select p.id from catalog_products p where p.source = 'XBZ' and lower(p.reference) = lower(?)),
+                    null, null, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, true)
+                on conflict (external_code) where external_code is not null
+                do update set product_id = excluded.product_id, name = excluded.name,
                     description = excluded.description, primary_color = excluded.primary_color,
-                    secondary_color = excluded.secondary_color, category = excluded.category,
-                    subcategory = excluded.subcategory, image_url = excluded.image_url, height = excluded.height,
-                    width = excluded.width, depth = excluded.depth
+                    secondary_color = excluded.secondary_color, source_category = excluded.source_category,
+                    source_subcategory = excluded.source_subcategory, image_url = excluded.image_url,
+                    height = excluded.height, width = excluded.width, depth = excluded.depth,
+                    active = true, updated_at = now()
                 """, catalog.variants(), BATCH_SIZE, (statement, item) -> {
-            statement.setString(1, item.code());
-            statement.setString(2, item.reference());
+            statement.setString(1, item.reference());
+            statement.setString(2, item.code());
             statement.setString(3, item.name());
             statement.setString(4, item.description());
             statement.setString(5, item.primaryColor());
@@ -50,21 +56,42 @@ public class XbzCatalogWriteRepository {
             statement.setBigDecimal(11, item.width());
             statement.setBigDecimal(12, item.depth());
         });
+        String[] codes = catalog.variants().stream().map(Variant::code).toArray(String[]::new);
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    insert into catalog_company_products (company_id, product_id)
+                    select distinct companies.company_id, v.product_id from catalog_variants v
+                    cross join lateral (
+                        select cast(? as bigint) as company_id
+                        union
+                        select cv.company_id from catalog_company_variants cv where cv.variant_id = v.id
+                    ) companies
+                    where v.external_code = any (?)
+                    on conflict (company_id, product_id) do nothing
+                    """);
+            statement.setLong(1, company);
+            statement.setArray(2, connection.createArrayOf("text", codes));
+            return statement;
+        });
         jdbc.batchUpdate("""
-                insert into xbz_company_variant (company_id, codigo_xbz, source_price, source_stock,
-                    stock_reported_in_latest, confirmation_status)
-                values (?, ?, ?, ?, ?, 'PRESENT')
-                on conflict (company_id, codigo_xbz) do update set
-                    source_price = coalesce(excluded.source_price, xbz_company_variant.source_price),
-                    source_stock = coalesce(excluded.source_stock, xbz_company_variant.source_stock),
+                insert into catalog_company_variants (company_id, variant_id, supplier_id, source_price,
+                    sale_price, source_stock, stock_reported_in_latest, confirmation_status)
+                values (?, (select v.id from catalog_variants v where v.external_code = ?),
+                    ?, ?, null, ?, ?, 'PRESENT')
+                on conflict (company_id, variant_id) do update set
+                    supplier_id = excluded.supplier_id,
+                    source_price = coalesce(excluded.source_price, catalog_company_variants.source_price),
+                    source_stock = coalesce(excluded.source_stock, catalog_company_variants.source_stock),
                     stock_reported_in_latest = excluded.stock_reported_in_latest,
-                    confirmation_status = excluded.confirmation_status
+                    confirmation_status = excluded.confirmation_status,
+                    updated_at = now()
                 """, catalog.variants(), BATCH_SIZE, (statement, item) -> {
             statement.setLong(1, company);
             statement.setString(2, item.code());
-            statement.setBigDecimal(3, item.price());
-            statement.setObject(4, item.stock(), java.sql.Types.BIGINT);
-            statement.setBoolean(5, item.stock() != null);
+            statement.setLong(3, supplier);
+            statement.setBigDecimal(4, item.price());
+            statement.setObject(5, item.stock(), java.sql.Types.BIGINT);
+            statement.setBoolean(6, item.stock() != null);
         });
         return products.size();
     }
@@ -73,8 +100,12 @@ public class XbzCatalogWriteRepository {
         var codes = catalog.variants().stream().map(Variant::code).toArray(String[]::new);
         jdbc.update(connection -> {
             var statement = connection.prepareStatement("""
-                    update xbz_company_variant set confirmation_status = ?, stock_reported_in_latest = false
-                    where company_id = ? and codigo_xbz <> all (?)
+                    update catalog_company_variants cv
+                    set confirmation_status = ?, stock_reported_in_latest = false, updated_at = now()
+                    from catalog_variants v
+                    join catalog_products p on p.id = v.product_id
+                    where cv.variant_id = v.id and cv.company_id = ? and p.source = 'XBZ'
+                      and v.external_code <> all (?)
                     """);
             statement.setString(1, catalog.completenessConfirmed() ? "CONFIRMED_ABSENT" : "UNCONFIRMED");
             statement.setLong(2, company);

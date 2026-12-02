@@ -12,7 +12,7 @@ import br.com.rafael.brindesmanager.security.JwtService;
 import br.com.rafael.brindesmanager.security.SecurityConfig;
 import br.com.rafael.brindesmanager.service.CustomerOrderService;
 import br.com.rafael.brindesmanager.service.CustomerService;
-import br.com.rafael.brindesmanager.service.ProductService;
+import br.com.rafael.brindesmanager.service.ManualProductService;
 import br.com.rafael.brindesmanager.service.pdf.OrderPdfService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -41,7 +41,7 @@ class OrderStatusMvcIntegrationTest {
     @Autowired MockMvc mvc;
     @MockitoBean CustomerOrderRepository orders;
     @MockitoBean CustomerService customers;
-    @MockitoBean ProductService products;
+    @MockitoBean ManualProductService products;
     @MockitoBean br.com.rafael.brindesmanager.service.CategoryService categories;
     @MockitoBean CurrentUserService currentUser;
     @MockitoBean JwtService jwtService;

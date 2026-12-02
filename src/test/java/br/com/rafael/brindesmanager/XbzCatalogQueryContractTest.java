@@ -20,18 +20,30 @@ class XbzCatalogQueryContractTest extends XbzCatalogTestFixtures {
         assertThat(sync(second).getStatusCode().value()).isEqualTo(200);
         simulator.status = 500;
         int calls = simulator.calls.get();
-        assertThat(query(first, "?size=1&page=0").getBody()).contains("BOLSA", "\"totalItems\":2").doesNotContain("CANECA");
-        assertThat(query(first, "?size=1&page=1").getBody()).contains("CANECA").doesNotContain("BOLSA");
-        assertThat(query(first, "?q=branca").getBody()).contains("\"codigoXbz\":\"001\"", "\"codigoXbz\":\"002\"");
-        assertThat(query(first, "?q=caNe").getBody()).contains("\"codigoAmigavel\":\"CANECA\"");
+        assertThat(query(first, "?size=1&page=0").getBody()).contains("BOLSA", "\"totalItems\":2").doesNotContain("\"reference\":\"CANECA\"");
+        assertThat(query(first, "?size=1&page=1").getBody()).contains("CANECA").doesNotContain("\"reference\":\"BOLSA\"");
+        assertThat(query(first, "?q=branca").getBody()).contains("\"externalCode\":\"001\"", "\"externalCode\":\"002\"");
+        assertThat(query(first, "?q=001").getBody())
+                .contains("\"codigoAmigavel\":\"CANECA\"", "\"codigoXbz\":\"001\"", "\"category\":");
+        assertThat(query(first, "?q=caNe").getBody()).contains("\"reference\":\"CANECA\"");
         assertThat(query(first, "?q=001").getBody()).contains("\"stockQuantity\":0", "\"available\":false", "\"sourcePrice\":12.34");
         assertThat(query(second, "?q=001").getBody()).contains("\"stockQuantity\":32", "\"available\":true", "\"sourcePrice\":98.76")
-                .doesNotContain("\"codigoXbz\":\"002\"");
+                .doesNotContain("\"externalCode\":\"002\"");
         assertThat(query(second, "?q=002").getBody()).contains("\"items\":[]");
         assertThat(query(first, "?q=003").getBody()).contains("\"stockQuantity\":null", "\"available\":null");
-        jdbc.update("update xbz_company_variant set confirmation_status = 'UNCONFIRMED', stock_reported_in_latest = false where company_id = ? and codigo_xbz = '002'", first.company());
+        jdbc.update("""
+                update catalog_company_variants cv
+                set confirmation_status = 'UNCONFIRMED', stock_reported_in_latest = false
+                from catalog_variants v
+                where cv.variant_id = v.id and cv.company_id = ? and v.external_code = '002'
+                """, first.company());
         assertThat(query(first, "?q=002").getBody()).contains("UNCONFIRMED", "\"stockQuantity\":null", "\"unconfirmedVariantCount\":1");
-        jdbc.update("update xbz_company_variant set confirmation_status = 'CONFIRMED_ABSENT' where company_id = ? and codigo_xbz = '002'", first.company());
+        jdbc.update("""
+                update catalog_company_variants cv
+                set confirmation_status = 'CONFIRMED_ABSENT'
+                from catalog_variants v
+                where cv.variant_id = v.id and cv.company_id = ? and v.external_code = '002'
+                """, first.company());
         assertThat(query(first, "?q=002").getBody()).contains("CONFIRMED_ABSENT", "\"stockQuantity\":0");
         assertThat(simulator.calls.get()).isEqualTo(calls);
     }

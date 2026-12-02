@@ -9,6 +9,8 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.UUID;
@@ -21,6 +23,16 @@ public class XbzCatalogSyncRepository {
 
     public record Summary(Instant completedAt, int productCount, long unconfirmedVariantCount) {}
 
+    static final String SUMMARY_SQL = """
+            select s.last_success_at, s.last_product_count,
+                (select count(*) from catalog_company_variants c
+                 join catalog_variants v on v.id = c.variant_id
+                 join catalog_products p on p.id = v.product_id
+                 where c.company_id = s.company_id and v.active and p.source = 'XBZ'
+                   and c.confirmation_status = 'UNCONFIRMED') as unconfirmed_count
+            from catalog_syncs s where s.company_id = ? and s.last_success_at is not null
+            """;
+
     private final JdbcTemplate jdbc;
     private final XbzCatalogWriteRepository catalog;
 
@@ -30,36 +42,37 @@ public class XbzCatalogSyncRepository {
     public boolean acquire(long company, UUID attempt) {
         long leaseSeconds = (long) catalogTimeoutSeconds + PUBLICATION_TIMEOUT_SECONDS + LEASE_MARGIN_SECONDS;
         return jdbc.update("""
-                insert into xbz_catalog_sync (company_id, attempt_id, attempt_expires_at)
+                insert into catalog_syncs (company_id, attempt_id, attempt_expires_at)
                 values (?, ?, clock_timestamp() + ? * interval '1 second')
                 on conflict (company_id) do update set attempt_id = excluded.attempt_id,
                     attempt_expires_at = clock_timestamp() + ? * interval '1 second'
-                where xbz_catalog_sync.attempt_id is null or xbz_catalog_sync.attempt_expires_at <= clock_timestamp()
+                where catalog_syncs.attempt_id is null or catalog_syncs.attempt_expires_at <= clock_timestamp()
                 """, company, attempt, leaseSeconds, leaseSeconds) == 1;
     }
 
     public void release(long company, UUID attempt) {
         jdbc.update("""
-                update xbz_catalog_sync set attempt_id = null, attempt_expires_at = null
+                update catalog_syncs set attempt_id = null, attempt_expires_at = null
                 where company_id = ? and attempt_id = ?
                 """, company, attempt);
     }
 
     @Transactional(timeout = PUBLICATION_TIMEOUT_SECONDS)
-    public Summary publish(long company, UUID attempt, Catalog data) {
+    public Summary publish(long company, long supplier, UUID attempt, Catalog data) {
         var owned = jdbc.queryForList("""
-                select company_id from xbz_catalog_sync where company_id = ? and attempt_id = ?
+                select company_id from catalog_syncs where company_id = ? and attempt_id = ?
                 and attempt_expires_at > clock_timestamp() for update
                 """, Long.class, company, attempt);
         if (owned.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A tentativa de sincronização XBZ expirou");
         }
-        int count = catalog.upsert(company, data);
+        int count = catalog.upsert(company, supplier, data);
         catalog.reconcile(company, data);
         int updated = jdbc.update("""
-                update xbz_catalog_sync set last_success_at = clock_timestamp(), last_product_count = ?
+                update catalog_syncs set last_success_at = clock_timestamp(), last_product_count = ?,
+                    supplier_id = ?
                 where company_id = ? and attempt_id = ? and attempt_expires_at > clock_timestamp()
-                """, count, company, attempt);
+                """, count, supplier, company, attempt);
         if (updated != 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A tentativa de sincronização XBZ expirou");
         }
@@ -67,12 +80,12 @@ public class XbzCatalogSyncRepository {
     }
 
     public Summary summary(long company) {
-        return jdbc.query("""
-                select last_success_at, last_product_count,
-                    (select count(*) from xbz_company_variant c
-                     where c.company_id = s.company_id and c.confirmation_status = 'UNCONFIRMED') as unconfirmed_count
-                from xbz_catalog_sync s where s.company_id = ? and s.last_success_at is not null
-                """, (rs, row) -> new Summary(rs.getObject("last_success_at", OffsetDateTime.class).toInstant(),
-                rs.getInt("last_product_count"), rs.getLong("unconfirmed_count")), company).stream().findFirst().orElse(null);
+        return jdbc.query(SUMMARY_SQL, (rs, row) -> readSummary(rs), company).stream().findFirst().orElse(null);
+    }
+
+    static Summary readSummary(ResultSet row) throws SQLException {
+        OffsetDateTime completedAt = row.getObject("last_success_at", OffsetDateTime.class);
+        return completedAt == null ? null : new Summary(completedAt.toInstant(), row.getInt("last_product_count"),
+                row.getLong("unconfirmed_count"));
     }
 }
