@@ -30,7 +30,7 @@ public class CatalogCompanyVariant {
     @Column(name = "source_price", precision = 12, scale = 2)
     private BigDecimal sourcePrice;
 
-    @Column(name = "sale_price", precision = 12, scale = 2)
+    @Column(name = "sale_price", precision = 18, scale = 2)
     private BigDecimal salePrice;
 
     @Column(name = "source_stock")

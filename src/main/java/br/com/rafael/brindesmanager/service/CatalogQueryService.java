@@ -30,12 +30,19 @@ public class CatalogQueryService {
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page read(long company, int page, int size, String query, String source) {
+        return read(company, page, size, query, source, null);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page read(long company, int page, int size, String query, String source, Boolean priced) {
         if (page < 0 || size < 1 || size > 100) {
             throw new BusinessException("Paginação inválida");
         }
         String normalizedSource = normalizeSource(source);
         String search = query == null ? "" : query.strip();
-        var groupPage = catalog.groups(company, search, normalizedSource, size, (long) page * size);
+        long offset = (long) page * size;
+        var groupPage = priced == null ? catalog.groups(company, search, normalizedSource, size, offset)
+                : catalog.groups(company, search, normalizedSource, priced, size, offset);
         var groups = groupPage.groups();
         var variants = new HashMap<Long, List<Variant>>();
         for (var result : catalog.variants(company, groups)) {

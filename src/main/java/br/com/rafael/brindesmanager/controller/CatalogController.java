@@ -21,9 +21,10 @@ public class CatalogController {
     public ResponseEntity<CatalogQueryService.Page> read(@RequestParam(defaultValue = "0") int page,
                                                           @RequestParam(defaultValue = "20") int size,
                                                           @RequestParam(required = false) String q,
-                                                          @RequestParam(required = false) String source) {
+                                                          @RequestParam(required = false) String source,
+                                                          @RequestParam(required = false) Boolean priced) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source));
+                .body(catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source, priced));
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)

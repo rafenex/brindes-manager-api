@@ -76,22 +76,32 @@ public class XbzCatalogWriteRepository {
         jdbc.batchUpdate("""
                 insert into catalog_company_variants (company_id, variant_id, supplier_id, source_price,
                     sale_price, source_stock, stock_reported_in_latest, confirmation_status)
-                values (?, (select v.id from catalog_variants v where v.external_code = ?),
-                    ?, ?, null, ?, ?, 'PRESENT')
+                select ?, v.id, ?, incoming.price,
+                    case when incoming.price > 0 and cp.margin_percent >= 0 and cp.margin_percent < 100
+                         then round(incoming.price::numeric(32,12) * 100 / (100 - cp.margin_percent), 2) end,
+                    ?, ?, 'PRESENT'
+                from catalog_variants v
+                cross join (select cast(? as numeric(12,2)) as price) incoming
+                join catalog_company_products cp on cp.product_id = v.product_id and cp.company_id = ?
+                where v.external_code = ?
                 on conflict (company_id, variant_id) do update set
                     supplier_id = excluded.supplier_id,
                     source_price = coalesce(excluded.source_price, catalog_company_variants.source_price),
+                    sale_price = case when excluded.source_price is not null
+                                      and excluded.source_price is distinct from catalog_company_variants.source_price
+                                      then excluded.sale_price else catalog_company_variants.sale_price end,
                     source_stock = coalesce(excluded.source_stock, catalog_company_variants.source_stock),
                     stock_reported_in_latest = excluded.stock_reported_in_latest,
                     confirmation_status = excluded.confirmation_status,
                     updated_at = now()
                 """, catalog.variants(), BATCH_SIZE, (statement, item) -> {
             statement.setLong(1, company);
-            statement.setString(2, item.code());
-            statement.setLong(3, supplier);
-            statement.setBigDecimal(4, item.price());
-            statement.setObject(5, item.stock(), java.sql.Types.BIGINT);
-            statement.setBoolean(6, item.stock() != null);
+            statement.setLong(2, supplier);
+            statement.setObject(3, item.stock(), java.sql.Types.BIGINT);
+            statement.setBoolean(4, item.stock() != null);
+            statement.setBigDecimal(5, item.price());
+            statement.setLong(6, company);
+            statement.setString(7, item.code());
         });
         return products.size();
     }

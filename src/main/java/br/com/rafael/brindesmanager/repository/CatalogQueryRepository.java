@@ -36,7 +36,11 @@ public class CatalogQueryRepository {
     private final JdbcTemplate jdbc;
 
     public GroupPage groups(long company, String query, String source, int size, long offset) {
-        var filter = filter(company, query, source);
+        return groups(company, query, source, null, size, offset);
+    }
+
+    public GroupPage groups(long company, String query, String source, Boolean priced, int size, long offset) {
+        var filter = filter(company, query, source, priced);
         List<Object> args = arguments(company, filter.arguments());
         args.add(size);
         args.add(offset);
@@ -108,7 +112,7 @@ public class CatalogQueryRepository {
         });
     }
 
-    private Filter filter(long company, String query, String source) {
+    private Filter filter(long company, String query, String source, Boolean priced) {
         var conditions = new ArrayList<String>();
         var arguments = new ArrayList<Object>();
         conditions.add("""
@@ -138,6 +142,17 @@ public class CatalogQueryRepository {
         if (source != null && !source.isBlank()) {
             conditions.add("p.source = ?");
             arguments.add(source);
+        }
+        if (priced != null) {
+            conditions.add("""
+                    (p.id in (
+                        select v.product_id from catalog_company_variants cv
+                        join catalog_variants v on v.id = cv.variant_id
+                        where cv.company_id = ? and cv.sale_price is not null
+                    )) = ?
+                    """);
+            arguments.add(company);
+            arguments.add(priced);
         }
         return new Filter(" where " + String.join(" and ", conditions), arguments);
     }

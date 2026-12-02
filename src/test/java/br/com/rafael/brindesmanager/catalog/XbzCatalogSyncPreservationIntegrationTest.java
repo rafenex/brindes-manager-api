@@ -13,7 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 class XbzCatalogSyncPreservationIntegrationTest extends CatalogIntegrationSupport {
 
     @Test
-    void keepsInternalPricesMarginsManualProductsAndOrderSnapshots() {
+    void recalculatesIntegratedPricesAndPreservesMarginsManualProductsAndOrderSnapshots() {
         var tenant = tenant();
         var fixture = fixture(tenant);
         String token = tenant.user().token();
@@ -52,7 +52,7 @@ class XbzCatalogSyncPreservationIntegrationTest extends CatalogIntegrationSuppor
                 """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("25");
         assertThat(jdbc.queryForObject("""
                 select sale_price from catalog_company_variants where company_id = ? and variant_id = ?
-                """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("99.90");
+                """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("102.67");
         assertThat(jdbc.queryForObject("""
                 select source_price from catalog_company_variants where company_id = ? and variant_id = ?
                 """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("77.00");
@@ -78,7 +78,7 @@ class XbzCatalogSyncPreservationIntegrationTest extends CatalogIntegrationSuppor
 
         var catalog = call(token, org.springframework.http.HttpMethod.GET, "/api/catalog?q=P1", null).getBody();
         var variant = catalog.path("items").get(0).path("variants").get(0);
-        assertThat(variant.path("salePrice").decimalValue()).isEqualByComparingTo("99.90");
+        assertThat(variant.path("salePrice").decimalValue()).isEqualByComparingTo("102.67");
         assertThat(catalog.path("items").get(0).path("marginPercent").decimalValue()).isEqualByComparingTo("25");
     }
 }
