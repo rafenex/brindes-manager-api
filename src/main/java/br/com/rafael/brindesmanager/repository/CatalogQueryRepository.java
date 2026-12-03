@@ -156,7 +156,7 @@ public class CatalogQueryRepository {
         var conditions = new ArrayList<String>();
         var arguments = new ArrayList<Object>();
         conditions.add("""
-                ((p.source = 'MANUAL' and p.owner_company_id = cp.company_id)
+                ((p.source in ('MANUAL', 'LOJA_INTEGRADA') and p.owner_company_id = cp.company_id)
                  or (p.source = 'XBZ' and p.id in (
                      select visible.product_id from catalog_variants visible
                      join catalog_company_variants commercial on commercial.variant_id = visible.id

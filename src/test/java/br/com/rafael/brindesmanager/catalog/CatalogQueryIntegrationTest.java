@@ -113,6 +113,67 @@ class CatalogQueryIntegrationTest extends CatalogIntegrationSupport {
         assertThat(crossTenantFilter.path("totalItems").asLong()).isZero();
     }
 
+    @Test
+    void filtersProductsBySupplierRespectingPaginationOtherFiltersAndCompanyIsolation() {
+        var tenant = tenant();
+        String token = tenant.user().token();
+        long supplierA = seed(tenant.company(), "Fornecedor A", "MANUAL", true);
+        long supplierB = seed(tenant.company(), "Fornecedor B", "MANUAL", true);
+        long categoryA = category(token, "Categoria A");
+        long categoryB = category(token, "Categoria B");
+
+        createWithSupplier(token, "A-1", "Produto A1", supplierA, categoryA);
+        createWithSupplier(token, "A-2", "Produto A2", supplierA, categoryA);
+        createWithSupplier(token, "B-1", "Produto B1", supplierB, categoryB);
+
+        var allA = call(token, HttpMethod.GET, "/api/catalog?supplierId=" + supplierA, null).getBody();
+        assertThat(allA.path("totalItems").asLong()).isEqualTo(2);
+        var referencesA = new java.util.ArrayList<String>();
+        allA.path("items").forEach(item -> referencesA.add(item.path("reference").asText()));
+        assertThat(referencesA).containsExactlyInAnyOrder("A-1", "A-2");
+
+        var pagedA = call(token, HttpMethod.GET,
+                "/api/catalog?supplierId=" + supplierA + "&size=1&page=1", null).getBody();
+        assertThat(pagedA.path("totalItems").asLong()).isEqualTo(2);
+        assertThat(pagedA.path("items").size()).isEqualTo(1);
+        assertThat(pagedA.path("items").get(0).path("reference").asText()).isEqualTo("A-2");
+
+        var combined = call(token, HttpMethod.GET,
+                "/api/catalog?supplierId=" + supplierB + "&source=MANUAL&q=B1", null).getBody();
+        assertThat(combined.path("totalItems").asLong()).isEqualTo(1);
+        assertThat(combined.path("items").get(0).path("reference").asText()).isEqualTo("B-1");
+
+        var byCategory = call(token, HttpMethod.GET,
+                "/api/catalog?supplierId=" + supplierA + "&categoryId=" + categoryA, null).getBody();
+        assertThat(byCategory.path("totalItems").asLong()).isEqualTo(2);
+        assertThat(call(token, HttpMethod.GET,
+                "/api/catalog?supplierId=" + supplierA + "&categoryId=" + categoryB, null).getBody()
+                .path("totalItems").asLong()).isZero();
+
+        var other = tenant();
+        fixture(other);
+        var foreign = call(other.user().token(), HttpMethod.GET,
+                "/api/catalog?supplierId=" + supplierA, null).getBody();
+        assertThat(foreign.path("totalItems").asLong()).isZero();
+    }
+
+    private long category(String token, String name) {
+        var response = call(token, HttpMethod.POST, "/api/categories", java.util.Map.of("name", name));
+        assertThat(response.getStatusCode().is2xxSuccessful()).isTrue();
+        return response.getBody().path("id").asLong();
+    }
+
+    private void createWithSupplier(String token, String reference, String name, long supplierId, long categoryId) {
+        var response = call(token, HttpMethod.POST, "/api/products", java.util.Map.of(
+                "reference", reference,
+                "name", name,
+                "description", "Descrição de " + name,
+                "basePrice", new BigDecimal("10.00"),
+                "supplierId", supplierId,
+                "categoryId", categoryId));
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    }
+
     private static long categoryId(com.fasterxml.jackson.databind.JsonNode list, String name) {
         for (var item : list) {
             if (name.equals(item.path("name").asText())) {

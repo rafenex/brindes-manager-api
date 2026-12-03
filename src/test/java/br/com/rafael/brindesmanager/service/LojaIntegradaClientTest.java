@@ -25,7 +25,7 @@ class LojaIntegradaClientTest {
         String original = System.getProperty(property);
         try {
             System.setProperty(property, "false");
-            assertThat(new LojaIntegradaClient(http).test("opaque-test-credential")).isEqualTo(LojaIntegradaClient.Outcome.UNAVAILABLE);
+            assertThat(new LojaIntegradaClient(http, new com.fasterxml.jackson.databind.ObjectMapper()).test("opaque-test-credential")).isEqualTo(LojaIntegradaClient.Outcome.UNAVAILABLE);
             verifyNoInteractions(http);
         } finally {
             if (original == null) System.clearProperty(property);
@@ -43,7 +43,7 @@ class LojaIntegradaClientTest {
         when(http.send(any(), org.mockito.ArgumentMatchers.<HttpResponse.BodyHandler<Void>>any()))
                 .thenReturn(response);
 
-        assertThat(new LojaIntegradaClient(http).test("opaque-test-credential==")).isEqualTo(expected);
+        assertThat(new LojaIntegradaClient(http, new com.fasterxml.jackson.databind.ObjectMapper()).test("opaque-test-credential==")).isEqualTo(expected);
 
         var request = ArgumentCaptor.forClass(HttpRequest.class);
         verify(http).send(request.capture(), any());

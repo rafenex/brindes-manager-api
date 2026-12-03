@@ -61,6 +61,7 @@ public class IntegrationStatusController {
         } else {
             String warning = switch (lojaStatus.lastTest()) {
                 case UNAVAILABLE -> "Falha de comunicação conhecida com a Loja Integrada.";
+                case INVALID_RESPONSE -> "A Loja Integrada retornou dados inválidos.";
                 case REJECTED -> "A Loja Integrada recusou a credencial.";
                 case RATE_LIMITED -> "O limite de consultas da Loja Integrada foi atingido.";
                 case CONNECTED -> null;

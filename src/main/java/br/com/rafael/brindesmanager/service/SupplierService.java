@@ -70,12 +70,29 @@ public class SupplierService {
         return toResponse(supplier);
     }
 
+    @Transactional
     public long requireActiveSupplier(long company, Long id) {
         if (id != null) {
             var supplier = repository.findOneByIdAndCompanyId(id, company);
             if (supplier.isPresent() && supplier.get().getActive()) return id;
         }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Selecione um fornecedor ativo da empresa");
+    }
+
+    /**
+     * Valida que o fornecedor escolhido pertence à empresa, está ativo e é manual.
+     */
+    @Transactional
+    public long requireActiveManualSupplier(long company, Long id) {
+        long supplierId = requireActiveSupplier(company, id);
+        Supplier supplier = repository.findOneByIdAndCompanyId(supplierId, company)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Selecione um fornecedor ativo da empresa"));
+        if (supplier.getIntegrationType() != SupplierIntegrationType.MANUAL) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Selecione um fornecedor manual ativo da empresa");
+        }
+        return supplierId;
     }
 
     private boolean hasProducts(Supplier supplier) {

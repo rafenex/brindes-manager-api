@@ -26,6 +26,7 @@ public class CatalogQueryService {
 
     public static final String MANUAL = "MANUAL";
     public static final String XBZ = "XBZ";
+    public static final String LOJA_INTEGRADA = "LOJA_INTEGRADA";
 
     private final CatalogQueryRepository catalog;
 
@@ -91,7 +92,7 @@ public class CatalogQueryService {
             return null;
         }
         String normalized = source.strip().toUpperCase(Locale.ROOT);
-        if (!MANUAL.equals(normalized) && !XBZ.equals(normalized)) {
+        if (!MANUAL.equals(normalized) && !XBZ.equals(normalized) && !LOJA_INTEGRADA.equals(normalized)) {
             throw new BusinessException("Origem inválida");
         }
         return normalized;

@@ -1,6 +1,7 @@
 package br.com.rafael.brindesmanager.controller;
 
 import br.com.rafael.brindesmanager.exception.ApiErrorResponse;
+import br.com.rafael.brindesmanager.service.LojaIntegradaImportService;
 import br.com.rafael.brindesmanager.service.LojaIntegradaService;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import org.springframework.http.HttpStatus;
@@ -19,6 +20,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class LojaIntegradaController {
     private final LojaIntegradaService service;
+    private final LojaIntegradaImportService imports;
 
     public record SettingsRequest(@JsonProperty(access = JsonProperty.Access.WRITE_ONLY) String token,
                                   LocalDate expiresOn) {
@@ -27,6 +29,8 @@ public class LojaIntegradaController {
             return "Loja Integrada settings request";
         }
     }
+
+    public record ImportRequest(Long supplierId) {}
 
     @GetMapping
     public ResponseEntity<LojaIntegradaService.Status> read() {
@@ -47,6 +51,12 @@ public class LojaIntegradaController {
     @PostMapping("/test")
     public ResponseEntity<LojaIntegradaService.Status> test() {
         return status(service.test());
+    }
+
+    @PostMapping("/import")
+    public ResponseEntity<LojaIntegradaImportService.Result> importProducts(@RequestBody ImportRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(imports.importProducts(request.supplierId()));
     }
 
     @ExceptionHandler(ResponseStatusException.class)
