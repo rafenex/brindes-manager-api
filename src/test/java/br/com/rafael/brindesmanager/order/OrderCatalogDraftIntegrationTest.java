@@ -18,7 +18,7 @@ class OrderCatalogDraftIntegrationTest extends CatalogIntegrationSupport {
         var body = Map.of(
                 "customerId", fixture.customer(),
                 "productDrafts", List.of(Map.of("key", "p1", "reference", "DRAFT-1", "name", "Rascunho",
-                        "basePrice", 10, "categoryDraftKey", "c")),
+                        "basePrice", 10, "supplierId", manualSupplier(fixture.token()), "categoryDraftKey", "c")),
                 "categoryDrafts", List.of(Map.of("key", "c", "name", "Categoria do pedido")),
                 "items", List.of(Map.of("productDraftKey", "p1", "quantity", 1),
                         Map.of("productId", Long.MAX_VALUE, "quantity", 1)));

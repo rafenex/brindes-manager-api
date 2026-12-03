@@ -21,6 +21,7 @@ public record CreateProductRequest(
         @Digits(integer = 8, fraction = 2, message = "O preço base deve ter no máximo 8 dígitos inteiros e 2 decimais")
         BigDecimal basePrice,
 
+        @NotNull Long supplierId,
         Long categoryId,
         @Size(max = 100, message = "O nome da categoria deve ter no máximo 100 caracteres")
         String newCategoryName

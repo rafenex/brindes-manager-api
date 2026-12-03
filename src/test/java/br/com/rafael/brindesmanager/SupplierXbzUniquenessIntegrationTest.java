@@ -41,7 +41,7 @@ class SupplierXbzUniquenessIntegrationTest extends SupplierIntegrationSupport {
                     return true;
                 });
             } catch (DuplicateKeyException expected) {
-                assertThat(expected.getMostSpecificCause().getMessage()).contains("uk_suppliers_company_active_xbz");
+                assertThat(expected.getMostSpecificCause().getMessage()).contains("uk_suppliers_company");
                 return false;
             }
         };

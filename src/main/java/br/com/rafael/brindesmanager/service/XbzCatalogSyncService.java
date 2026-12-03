@@ -23,6 +23,14 @@ public class XbzCatalogSyncService {
     private final XbzCatalogReader reader;
     private final XbzSettingsService settings;
 
+    public XbzCatalogSyncRepository.Operation lastOperation(long company) {
+        return repository.lastOperation(company);
+    }
+
+    private void recordOutcome(long company, UUID attempt, String outcome) {
+        repository.recordOutcome(company, attempt, outcome);
+    }
+
     public Result sync(long company, long supplier) {
         settings.requireEligible(company, supplier, false);
         UUID attempt = UUID.randomUUID();
@@ -32,9 +40,13 @@ public class XbzCatalogSyncService {
             }
             try {
                 var result = requests.download(company, supplier, reader);
-                if (result.invalid()) throw providerError("Catálogo XBZ inválido");
+                if (result.invalid()) {
+                    recordOutcome(company, attempt, "INVALID_CATALOG");
+                    throw providerError("Catálogo XBZ inválido");
+                }
                 if (result.outcome() == null) return new Result(null, result.quota());
                 if (result.outcome() != XbzClient.Outcome.CONNECTED) {
+                    recordOutcome(company, attempt, result.outcome().name());
                     throw providerError(switch (result.outcome()) {
                         case AUTHENTICATION_REJECTED -> "A XBZ recusou a autenticação";
                         case ACCESS_DENIED_OR_QUOTA -> "A XBZ recusou o acesso ou atingiu a cota externa";
@@ -42,7 +54,9 @@ public class XbzCatalogSyncService {
                         default -> "Falha de comunicação com a XBZ";
                     });
                 }
-                return new Result(repository.publish(company, supplier, attempt, result.catalog()), result.quota());
+                Summary summary = repository.publish(company, supplier, attempt, result.catalog());
+                recordOutcome(company, attempt, "CONNECTED");
+                return new Result(summary, result.quota());
             } finally {
                 try {
                     repository.release(company, attempt);

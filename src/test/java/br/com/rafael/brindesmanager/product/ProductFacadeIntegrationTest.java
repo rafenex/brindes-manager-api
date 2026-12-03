@@ -53,17 +53,17 @@ class ProductFacadeIntegrationTest extends CatalogIntegrationSupport {
                 .findValuesAsText("reference")).containsExactly("FAC-1");
 
         var conflict = call(token, HttpMethod.POST, "/api/products", Map.of(
-                "reference", "fac-1", "name", "Duplicado", "basePrice", 1, "newCategoryName", "Outra"));
+                "reference", "fac-1", "name", "Duplicado", "supplierId", manualSupplier(token), "basePrice", 1, "newCategoryName", "Outra"));
         assertThat(conflict.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
 
         assertThat(call(token, HttpMethod.POST, "/api/products", Map.of(
-                "reference", "FAC-2", "name", "Inativo", "basePrice", 1, "categoryId", created.path("categoryId").asLong()))
+                "reference", "FAC-2", "name", "Inativo", "supplierId", manualSupplier(token), "basePrice", 1, "categoryId", created.path("categoryId").asLong()))
                 .getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(call(token, HttpMethod.GET, "/api/products?categoryId=" + created.path("categoryId").asLong(),
                 null).getBody().findValuesAsText("reference")).containsExactlyInAnyOrder("FAC-1", "FAC-2");
 
         var invalid = call(token, HttpMethod.POST, "/api/products", Map.of(
-                "reference", "FAC-3", "name", "Preço inválido", "basePrice", new BigDecimal("1.234"),
+                "reference", "FAC-3", "name", "Preço inválido", "supplierId", manualSupplier(token), "basePrice", new BigDecimal("1.234"),
                 "newCategoryName", "Fachada"));
         assertThat(invalid.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(List.of("FAC-1", "FAC-2")).doesNotHaveDuplicates();

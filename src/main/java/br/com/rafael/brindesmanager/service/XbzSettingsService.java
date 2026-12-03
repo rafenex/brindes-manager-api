@@ -8,6 +8,7 @@ import br.com.rafael.brindesmanager.repository.XbzSettingsRepository;
 import br.com.rafael.brindesmanager.security.XbzCredentialCipher;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -21,7 +22,8 @@ public class XbzSettingsService {
     private static final String CNPJ = "authenticationCnpj";
     private static final String TOKEN = "token";
 
-    public record Settings(String authenticationCnpj, boolean hasToken, XbzQuotaService.Quota quota) {
+    public record Settings(String authenticationCnpj, boolean hasToken, Instant updatedAt,
+                           XbzQuotaService.Quota quota) {
         @Override
         public String toString() {
             return "XBZ settings projection";
@@ -40,12 +42,36 @@ public class XbzSettingsService {
     private final XbzCredentialCipher cipher;
     private final XbzQuotaService quota;
 
+    private final JdbcTemplate jdbc;
+
+    private long provisionXbzSupplier(long company) {
+        jdbc.update("""
+                insert into suppliers (company_id, name, integration_type, active, created_at)
+                values (?, 'XBZ', 'XBZ', true, now()) on conflict do nothing
+                """, company);
+        return jdbc.queryForObject("""
+                select id from suppliers where company_id = ? and integration_type = 'XBZ' and active
+                """, Long.class, company);
+    }
+
+    public Long supplierId(long company) {
+        return jdbc.queryForList("""
+                select id from suppliers where company_id = ? and integration_type = 'XBZ' and active
+                """, Long.class, company).stream().findFirst().orElse(null);
+    }
+
+    @Transactional
+    public Settings configure(long company, String cnpj, String token) {
+        long supplier = provisionXbzSupplier(company);
+        return save(company, supplier, cnpj, token);
+    }
+
     @Transactional(readOnly = true)
     public Settings read(long companyId, long supplierId) {
         requireEligible(companyId, supplierId, false);
         return settings.findBySupplierIdAndCompanyId(supplierId, companyId)
                 .map(value -> projection(value, companyId, supplierId))
-                .orElseGet(() -> new Settings(null, false, quota.read(companyId)));
+                .orElseGet(() -> new Settings(null, false, null, quota.read(companyId)));
     }
 
     @Transactional
@@ -64,13 +90,33 @@ public class XbzSettingsService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Informe o token da XBZ");
         }
         value.update(cipher.encrypt(cnpj.strip(), companyId, supplierId, CNPJ), encryptedToken, Instant.now());
+        clearLastOutcome(companyId);
         return projection(settings.save(value), companyId, supplierId);
+    }
+
+    @Transactional
+    public void remove(long company) {
+        Long supplier = supplierId(company);
+        if (supplier == null) return;
+        requireEligible(company, supplier, true);
+        clearLastOutcome(company);
+        jdbc.update("delete from xbz_settings where company_id = ? and supplier_id = ?", company, supplier);
+    }
+
+    private void clearLastOutcome(long company) {
+        boolean syncing = jdbc.query("""
+                select attempt_expires_at > clock_timestamp() from catalog_syncs where company_id = ? for update
+                """, (row, index) -> row.getBoolean(1), company).contains(true);
+        if (syncing) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Aguarde a sincronização XBZ antes de alterar as credenciais");
+        }
+        jdbc.update("update catalog_syncs set last_outcome = null, last_operation_at = null where company_id = ?", company);
     }
 
     Credentials prepare(long companyId, long supplierId) {
         requireEligible(companyId, supplierId, true);
         XbzSettings value = settings.findBySupplierIdAndCompanyId(supplierId, companyId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Salve a configuração XBZ antes de testar"));
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Salve a configuração XBZ antes de sincronizar"));
         return new Credentials(cipher.decrypt(value.getAuthenticationCnpj(), companyId, supplierId, CNPJ),
                 cipher.decrypt(value.getToken(), companyId, supplierId, TOKEN));
     }
@@ -87,6 +133,6 @@ public class XbzSettingsService {
 
     private Settings projection(XbzSettings value, long companyId, long supplierId) {
         return new Settings(cipher.decrypt(value.getAuthenticationCnpj(), companyId, supplierId, CNPJ),
-                true, quota.read(companyId));
+                true, value.getUpdatedAt(), quota.read(companyId));
     }
 }

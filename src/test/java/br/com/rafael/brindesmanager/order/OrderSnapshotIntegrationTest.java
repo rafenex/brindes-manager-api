@@ -31,7 +31,7 @@ class OrderSnapshotIntegrationTest extends CatalogIntegrationSupport {
 
         assertThat(call(fixture.token(), HttpMethod.PUT, "/api/products/" + variant, Map.of(
                 "reference", "SNAP-2", "name", "Nome renomeado", "description", "Nova descrição",
-                "basePrice", new BigDecimal("45.00"), "categoryId", category)).getStatusCode())
+                "basePrice", new BigDecimal("45.00"), "supplierId", manualSupplier(fixture.token()), "categoryId", category)).getStatusCode())
                 .isEqualTo(HttpStatus.OK);
 
         var reloaded = call(fixture.token(), HttpMethod.GET, "/api/orders/" + orderId, null).getBody();

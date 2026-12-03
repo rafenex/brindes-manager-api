@@ -31,39 +31,42 @@ public class ManualProductService {
 
     private record ManualRow(Long variantId, Long productId, String reference, String name, String description,
                              Boolean active, Long categoryId, String categoryName, OffsetDateTime createdAt,
-                             OffsetDateTime updatedAt, BigDecimal basePrice) {}
+                             OffsetDateTime updatedAt, BigDecimal basePrice, Long supplierId) {}
 
     private final CatalogProductRepository products;
     private final CatalogVariantRepository variants;
     private final CategoryService categoryService;
     private final CurrentUserService currentUserService;
     private final JdbcTemplate jdbc;
+    private final SupplierService suppliers;
 
     @Transactional
     public ProductResponse create(CreateProductRequest request) {
         Company company = currentUserService.getCurrentUser().getCompany();
+        long supplier = suppliers.requireActiveSupplier(company.getId(), request.supplierId());
         Category category = request.categoryId() == null
                 ? categoryService.createForProduct(request.newCategoryName())
-                : categoryService.findActiveCategoryById(request.categoryId());
+                : categoryService.lockActiveCategory(request.categoryId());
         requireAvailable(company.getId(), request.reference(), null);
 
         CatalogProduct product = createProduct(company, category, request.reference(), request.name(),
                 request.description());
         CatalogVariant variant = createVariant(product, company, request.reference(), request.name(),
                 request.description());
-        link(company.getId(), product.getId(), variant.getId(), request.basePrice());
-        return response(product, variant, category, request.basePrice());
+        link(company.getId(), product.getId(), variant.getId(), request.basePrice(), supplier);
+        return response(product, variant, category, request.basePrice(), supplier);
     }
 
     @Transactional
     public ResolvedVariant createForOrder(String reference, String name, String description, BigDecimal basePrice,
-                                          Category category) {
+                                          Long supplierId, Category category) {
         Company company = currentUserService.getCurrentUser().getCompany();
+        long supplier = suppliers.requireActiveSupplier(company.getId(), supplierId);
         requireAvailable(company.getId(), reference, null);
 
         CatalogProduct product = createProduct(company, category, reference, name, description);
         CatalogVariant variant = createVariant(product, company, reference, name, description);
-        link(company.getId(), product.getId(), variant.getId(), basePrice);
+        link(company.getId(), product.getId(), variant.getId(), basePrice, supplier);
         return new ResolvedVariant(variant, product.getReference(), product.getName());
     }
 
@@ -73,7 +76,7 @@ public class ManualProductService {
         String sql = """
                 select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,
                        p.category_id, c.name as category_name, p.created_at, p.updated_at,
-                       cp.sale_price as base_price
+                       cp.sale_price as base_price, cp.supplier_id
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
                 left join categories c on c.id = p.category_id
@@ -94,7 +97,7 @@ public class ManualProductService {
         return jdbc.query("""
                 select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,
                        p.category_id, c.name as category_name, p.created_at, p.updated_at,
-                       cp.sale_price as base_price
+                       cp.sale_price as base_price, cp.supplier_id
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
                 left join categories c on c.id = p.category_id
@@ -111,7 +114,8 @@ public class ManualProductService {
         ManualRow current = requireRow(companyId, id, true);
         requireAvailable(companyId, request.reference(), current.productId());
 
-        Category category = categoryService.findActiveCategoryById(request.categoryId());
+        long supplier = suppliers.requireActiveSupplier(companyId, request.supplierId());
+        Category category = categoryService.lockActiveCategory(request.categoryId());
         try {
             jdbc.update("""
                 update catalog_products
@@ -129,9 +133,9 @@ public class ManualProductService {
         }
         jdbc.update("""
                 update catalog_company_products
-                set sale_price = ?, updated_at = now()
+                set sale_price = ?, supplier_id = ?, updated_at = now()
                 where company_id = ? and product_id = ?
-                """, request.basePrice(), companyId, current.productId());
+                """, request.basePrice(), supplier, companyId, current.productId());
 
         return findById(id);
     }
@@ -173,7 +177,7 @@ public class ManualProductService {
         String sql = """
                 select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,
                        p.category_id, c.name as category_name, p.created_at, p.updated_at,
-                       cp.sale_price as base_price
+                       cp.sale_price as base_price, cp.supplier_id
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
                 left join categories c on c.id = p.category_id
@@ -224,11 +228,11 @@ public class ManualProductService {
                 .build());
     }
 
-    private void link(Long companyId, Long productId, Long variantId, BigDecimal salePrice) {
+    private void link(Long companyId, Long productId, Long variantId, BigDecimal salePrice, long supplier) {
         jdbc.update("""
-                insert into catalog_company_products (company_id, product_id, sale_price)
-                values (?, ?, ?) on conflict (company_id, product_id) do nothing
-                """, companyId, productId, salePrice);
+                insert into catalog_company_products (company_id, product_id, sale_price, supplier_id)
+                values (?, ?, ?, ?) on conflict (company_id, product_id) do nothing
+                """, companyId, productId, salePrice, supplier);
         jdbc.update("""
                 insert into catalog_company_variants (company_id, variant_id, simple, confirmation_status)
                 values (?, ?, true, 'PRESENT')
@@ -238,14 +242,14 @@ public class ManualProductService {
     private ProductResponse response(ManualRow row) {
         return new ProductResponse(row.variantId(), row.reference(), row.name(), row.description(), row.basePrice(),
                 row.active(), row.categoryId(), row.categoryName(),
-                local(row.createdAt()), local(row.updatedAt()), "MANUAL");
+                local(row.createdAt()), local(row.updatedAt()), "MANUAL", row.supplierId());
     }
 
     private ProductResponse response(CatalogProduct product, CatalogVariant variant, Category category,
-                                     BigDecimal basePrice) {
+                                     BigDecimal basePrice, long supplier) {
         return new ProductResponse(variant.getId(), product.getReference(), product.getName(),
                 product.getDescription(), basePrice, product.getActive(), category.getId(), category.getName(),
-                local(product.getCreatedAt()), local(product.getUpdatedAt()), "MANUAL");
+                local(product.getCreatedAt()), local(product.getUpdatedAt()), "MANUAL", supplier);
     }
 
     private java.time.LocalDateTime local(OffsetDateTime value) {
@@ -257,7 +261,7 @@ public class ManualProductService {
                 rs.getString("name"), rs.getString("description"), rs.getBoolean("active"),
                 rs.getObject("category_id", Long.class), rs.getString("category_name"),
                 rs.getObject("created_at", OffsetDateTime.class), rs.getObject("updated_at", OffsetDateTime.class),
-                rs.getBigDecimal("base_price"));
+                rs.getBigDecimal("base_price"), rs.getLong("supplier_id"));
     }
 
     private ProductResponse response(java.sql.ResultSet rs) {

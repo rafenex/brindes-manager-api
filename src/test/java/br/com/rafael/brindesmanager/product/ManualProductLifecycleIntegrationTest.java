@@ -22,7 +22,7 @@ class ManualProductLifecycleIntegrationTest extends CatalogIntegrationSupport {
 
         var edited = call(fixture.token(), HttpMethod.PUT, "/api/products/" + variant, Map.of(
                 "reference", "LIFE-1B", "name", "Produto editado", "description", "Editado",
-                "basePrice", new BigDecimal("18.50"), "categoryId", category));
+                "supplierId", manualSupplier(fixture.token()), "basePrice", new BigDecimal("18.50"), "categoryId", category));
         assertThat(edited.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(edited.getBody().path("reference").asText()).isEqualTo("LIFE-1B");
         assertThat(edited.getBody().path("name").asText()).isEqualTo("Produto editado");
@@ -31,10 +31,10 @@ class ManualProductLifecycleIntegrationTest extends CatalogIntegrationSupport {
 
         createProduct(fixture.token(), "LIFE-2", "Outro produto", new BigDecimal("3.00"), category);
         assertThat(call(fixture.token(), HttpMethod.POST, "/api/products", Map.of(
-                "reference", "life-1b", "name", "Conflito", "basePrice", 1, "newCategoryName", "Ciclo"))
+                "reference", "life-1b", "name", "Conflito", "supplierId", manualSupplier(fixture.token()), "basePrice", 1, "newCategoryName", "Ciclo"))
                 .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(call(fixture.token(), HttpMethod.PUT, "/api/products/" + variant, Map.of(
-                "reference", "LIFE-2", "name", "Conflito", "basePrice", 1, "categoryId", category))
+                "reference", "LIFE-2", "name", "Conflito", "supplierId", manualSupplier(fixture.token()), "basePrice", 1, "categoryId", category))
                 .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
 
         assertThat(call(fixture.token(), HttpMethod.DELETE, "/api/products/" + variant, null).getStatusCode())

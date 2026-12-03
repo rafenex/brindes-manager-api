@@ -18,6 +18,6 @@ public class XbzClientConfig {
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(5)).build(),
                 URI.create("https://api.minhaxbz.com.br:5001/api/clientes/GetListaDeProdutos"),
-                Duration.ofSeconds(20), Duration.ofSeconds(catalogTimeoutSeconds));
+                Duration.ofSeconds(catalogTimeoutSeconds));
     }
 }

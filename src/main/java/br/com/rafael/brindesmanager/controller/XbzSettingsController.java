@@ -3,7 +3,6 @@ package br.com.rafael.brindesmanager.controller;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import br.com.rafael.brindesmanager.exception.ApiErrorResponse;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
-import br.com.rafael.brindesmanager.service.XbzRequestService;
 import br.com.rafael.brindesmanager.service.XbzSettingsService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
@@ -31,7 +30,6 @@ public class XbzSettingsController {
 
     private final CurrentUserService currentUser;
     private final XbzSettingsService settings;
-    private final XbzRequestService requests;
     private final ObjectMapper json;
 
     @GetMapping
@@ -56,13 +54,6 @@ public class XbzSettingsController {
             // Parsing errors can include fragments of the credentials.
         }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Configuração XBZ inválida");
-    }
-
-    @PostMapping("/test")
-    public ResponseEntity<XbzRequestService.Result> test(@PathVariable long id) {
-        var result = requests.test(currentUser.getCurrentCompanyId(), id);
-        HttpStatus status = result.outcome() == null ? HttpStatus.TOO_MANY_REQUESTS : HttpStatus.OK;
-        return ResponseEntity.status(status).cacheControl(CacheControl.noStore()).body(result);
     }
 
     @ExceptionHandler(ResponseStatusException.class)

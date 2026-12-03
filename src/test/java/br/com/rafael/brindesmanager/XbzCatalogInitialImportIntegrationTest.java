@@ -42,8 +42,11 @@ class XbzCatalogInitialImportIntegrationTest extends XbzCatalogTestFixtures {
         assertThat(jdbc.queryForObject("""
                 select count(*) from xbz_catalog_sync where company_id = ?
                 """, Long.class, tenant.company())).isZero();
-        var connection = call(tenant.user(), HttpMethod.POST, tenant.path() + "/test", null, String.class);
-        assertThat(connection.getBody()).contains("CONNECTED", "\"remaining\":22");
+        var formerTestRoute = call(tenant.user(), HttpMethod.POST, tenant.path() + "/test", null, String.class);
+        assertThat(formerTestRoute.getStatusCode().is4xxClientError()).isTrue();
+        assertThat(simulator.calls.get()).isEqualTo(1);
+        assertThat(jdbc.queryForObject("select count(*) from xbz_request_reservations where company_id = ?",
+                Integer.class, tenant.company())).isEqualTo(1);
         assertThat(output.getAll()).doesNotContain("catalog-fictional-secret", "99000000000999", "Caneca branca");
     }
 

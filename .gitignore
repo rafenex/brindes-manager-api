@@ -39,6 +39,7 @@ build/
 .env
 .env.*
 !.env.example
+application-local.properties
 
 ### AWS private keys ###
 *.pem

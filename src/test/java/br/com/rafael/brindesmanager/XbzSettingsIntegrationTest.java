@@ -55,11 +55,11 @@ class XbzSettingsIntegrationTest extends SupplierIntegrationSupport {
         var regular = asRegularUser(owner);
         assertThat(call(regular, HttpMethod.GET, path, null, String.class).getStatusCode().value()).isEqualTo(403);
         assertThat(put(regular, path, "regular")).isEqualTo(403);
-        assertThat(call(regular, HttpMethod.POST, path + "/test", null, String.class).getStatusCode().value()).isEqualTo(403);
+        assertThat(call(regular, HttpMethod.POST, path + "/catalog/sync", null, String.class).getStatusCode().value()).isEqualTo(403);
         jdbc.update("update app_users set role = 'ADMIN' where id = ?", owner.userId());
         jdbc.update("update suppliers set active = false where id = ?", id);
         assertThat(call(owner, HttpMethod.GET, path, null, String.class).getStatusCode().value()).isEqualTo(409);
-        assertThat(call(owner, HttpMethod.POST, path + "/test", null, String.class).getStatusCode().value()).isEqualTo(409);
+        assertThat(call(owner, HttpMethod.POST, path + "/catalog/sync", null, String.class).getStatusCode().value()).isEqualTo(409);
         jdbc.update("update suppliers set active = true where id = ?", id);
         assertThat(call(owner, HttpMethod.GET, path, null, String.class).getBody()).contains("\"hasToken\":true");
     }

@@ -51,7 +51,7 @@ public class XbzCatalogWriteRepository {
         commercialCategories = Map.copyOf(categories);
     }
 
-    public int upsert(long company, long supplier, Catalog catalog) {
+    public int upsert(long company, Catalog catalog) {
         var products = new TreeMap<String, String>();
         var groupCategories = new LinkedHashMap<String, String>();
         for (var variant : catalog.variants()) {
@@ -103,13 +103,14 @@ public class XbzCatalogWriteRepository {
         String[] codes = catalog.variants().stream().map(Variant::code).toArray(String[]::new);
         jdbc.update(connection -> {
             var statement = connection.prepareStatement("""
-                    insert into catalog_company_products (company_id, product_id)
-                    select distinct companies.company_id, v.product_id from catalog_variants v
+                    insert into catalog_company_products (company_id, product_id, supplier_id)
+                    select distinct companies.company_id, v.product_id, s.id from catalog_variants v
                     cross join lateral (
                         select cast(? as bigint) as company_id
                         union
                         select cv.company_id from catalog_company_variants cv where cv.variant_id = v.id
                     ) companies
+                    join suppliers s on s.company_id = companies.company_id and s.integration_type = 'XBZ' and s.active
                     where v.external_code = any (?)
                     on conflict (company_id, product_id) do nothing
                     """);
@@ -119,14 +120,13 @@ public class XbzCatalogWriteRepository {
         });
         syncCategories(company, groupCategories);
         jdbc.batchUpdate("""
-                insert into catalog_company_variants (company_id, variant_id, supplier_id, source_price,
+                insert into catalog_company_variants (company_id, variant_id, source_price,
                     source_stock, stock_reported_in_latest, confirmation_status)
-                select ?, v.id, ?, ?, ?, ?, 'PRESENT'
+                select ?, v.id, ?, ?, ?, 'PRESENT'
                 from catalog_variants v
                 join catalog_company_products cp on cp.product_id = v.product_id and cp.company_id = ?
                 where v.external_code = ?
                 on conflict (company_id, variant_id) do update set
-                    supplier_id = excluded.supplier_id,
                     source_price = coalesce(excluded.source_price, catalog_company_variants.source_price),
                     source_stock = coalesce(excluded.source_stock, catalog_company_variants.source_stock),
                     stock_reported_in_latest = excluded.stock_reported_in_latest,
@@ -134,12 +134,11 @@ public class XbzCatalogWriteRepository {
                     updated_at = now()
                 """, catalog.variants(), BATCH_SIZE, (statement, item) -> {
             statement.setLong(1, company);
-            statement.setLong(2, supplier);
-            statement.setBigDecimal(3, item.price());
-            statement.setObject(4, item.stock(), Types.BIGINT);
-            statement.setBoolean(5, item.stock() != null);
-            statement.setLong(6, company);
-            statement.setString(7, item.code());
+            statement.setBigDecimal(2, item.price());
+            statement.setObject(3, item.stock(), Types.BIGINT);
+            statement.setBoolean(4, item.stock() != null);
+            statement.setLong(5, company);
+            statement.setString(6, item.code());
         });
         jdbc.update("""
                 update catalog_company_products cp

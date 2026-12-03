@@ -25,9 +25,12 @@ public abstract class SupplierIntegrationSupport {
     private final List<Long> companies = new ArrayList<>();
 
     public AuthResponse register() {
-        String key = UUID.randomUUID().toString();
+        return register(UUID.randomUUID() + "@example.test");
+    }
+
+    protected AuthResponse register(String email) {
         var owner = http.postForObject("/api/auth/register", Map.of("name", "Pessoa de teste",
-                "companyName", key, "email", key + "@example.test", "password", "test-password"), AuthResponse.class);
+                "companyName", UUID.randomUUID().toString(), "email", email, "password", "test-password"), AuthResponse.class);
         companies.add(company(owner));
         return owner;
     }

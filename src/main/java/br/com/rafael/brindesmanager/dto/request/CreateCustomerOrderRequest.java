@@ -40,7 +40,7 @@ public record CreateCustomerOrderRequest(
                                @NotNull @DecimalMin("0.00") @Digits(integer = 8, fraction = 2)
                                BigDecimal basePrice,
                                @Size(max = 500) String description,
-                               Long categoryId, String categoryDraftKey) {
+                               @NotNull Long supplierId, Long categoryId, String categoryDraftKey) {
         @AssertTrue(message = "Escolha uma categoria existente ou um rascunho")
         public boolean isCategorySelectionValid() {
             return exclusive(categoryId, categoryDraftKey);

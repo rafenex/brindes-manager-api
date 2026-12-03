@@ -24,9 +24,6 @@ public class CatalogCompanyVariant {
     @Column(name = "variant_id")
     private Long variantId;
 
-    @Column(name = "supplier_id")
-    private Long supplierId;
-
     @Column(name = "source_price", precision = 12, scale = 2)
     private BigDecimal sourcePrice;
 

@@ -126,7 +126,7 @@ public class CatalogQueryRepository {
                     join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
                     join catalog_products p on p.id = v.product_id
                     join catalog_company_products cp on cp.product_id = p.id and cp.company_id = cv.company_id
-                    left join suppliers s on s.id = cv.supplier_id and s.company_id = cv.company_id
+                    left join suppliers s on s.id = cp.supplier_id and s.company_id = cv.company_id
                     """ + " where not cv.hidden" + (activeOnly ? " and v.active" : "")
                     + (supplierId != null ? " and s.id = ?" : "") + """
                      order by v.product_id, v.external_code nulls last, v.id
@@ -173,7 +173,7 @@ public class CatalogQueryRepository {
                             join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
                             where v.product_id = p.id and not cv.hidden
                     """ + (activeOnly ? " and v.active" : "") + (supplierId != null ? """
-                             and cv.supplier_id in (select s.id from suppliers s where s.id = ?
+                             and cp.supplier_id in (select s.id from suppliers s where s.id = ?
                                                     and s.company_id = cp.company_id)
                             """ : "") + ")");
             if (supplierId != null) {

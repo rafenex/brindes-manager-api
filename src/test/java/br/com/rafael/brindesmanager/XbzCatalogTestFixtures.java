@@ -79,14 +79,22 @@ public abstract class XbzCatalogTestFixtures extends SupplierIntegrationSupport 
     }
 
     public Tenant tenant() {
-        var user = register();
-        long company = company(user);
-        tenants.add(company);
-        long supplier = seed(company, "XBZ", "XBZ", true);
-        var tenant = new Tenant(user, company, supplier);
-        assertThat(call(user, HttpMethod.PUT, tenant.path(), new UpdateSettings("99000000000999", "catalog-fictional-secret"), String.class)
+        var tenant = unconfiguredTenant();
+        assertThat(call(tenant.user(), HttpMethod.PUT, tenant.path(), new UpdateSettings("99000000000999", "catalog-fictional-secret"), String.class)
                 .getStatusCode().value()).isEqualTo(200);
         return tenant;
+    }
+
+    protected void trackCatalogCompany(long company) {
+        tenants.add(company);
+    }
+
+    protected Tenant unconfiguredTenant() {
+        var user = register();
+        long company = company(user);
+        trackCatalogCompany(company);
+        long supplier = seed(company, "XBZ", "XBZ", true);
+        return new Tenant(user, company, supplier);
     }
 
     protected ResponseEntity<String> sync(Tenant tenant) {
@@ -115,7 +123,7 @@ public abstract class XbzCatalogTestFixtures extends SupplierIntegrationSupport 
                                          @org.springframework.beans.factory.annotation.Value("${app.xbz.catalog.timeout-seconds}") int timeout) {
             return new XbzClient(HttpClient.newBuilder().sslContext(simulator.tls)
                     .connectTimeout(Duration.ofSeconds(2)).build(), simulator.endpoint(),
-                    Duration.ofSeconds(3), Duration.ofSeconds(timeout));
+                    Duration.ofSeconds(timeout));
         }
     }
 

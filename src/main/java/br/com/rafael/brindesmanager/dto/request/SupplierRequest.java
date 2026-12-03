@@ -1,7 +1,6 @@
 package br.com.rafael.brindesmanager.dto.request;
 
 import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 
 public record SupplierRequest(
@@ -11,8 +10,7 @@ public record SupplierRequest(
         String email,
         String website,
         String notes,
-        @NotNull(message = "Informe o tipo de integração")
-        @Pattern(regexp = "MANUAL|XBZ", message = "O tipo de integração deve ser MANUAL ou XBZ")
+        @Pattern(regexp = "MANUAL", message = "Somente fornecedores manuais podem ser cadastrados")
         String integrationType
 ) {
 }

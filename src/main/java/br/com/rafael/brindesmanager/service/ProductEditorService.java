@@ -36,7 +36,7 @@ public class ProductEditorService {
     private static final TypeReference<List<String>> URLS = new TypeReference<>() {};
 
     public record Request(@NotBlank @Size(max = 150) String reference, @NotBlank @Size(max = 250) String name,
-                          @Size(max = 16000) String description, Long categoryId, @Size(max = 100) String newCategoryName,
+                          @Size(max = 16000) String description, Long categoryId, Long supplierId, @Size(max = 100) String newCategoryName,
                           @DecimalMin("0.00") @Digits(integer = 16, fraction = 2) BigDecimal salePrice,
                           @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal sourcePrice,
                           @NotNull @Size(max = 30) List<String> imageUrls,
@@ -50,14 +50,14 @@ public class ProductEditorService {
     public record Variant(long id, String reference, String color, String size, Long stock, BigDecimal sourcePrice,
                           boolean integrated, List<String> imageUrls) {}
 
-    public record Product(long id, String source, String reference, String name, String description, Long categoryId,
+    public record Product(long id, String source, String reference, String name, String description, Long categoryId, Long supplierId,
                           BigDecimal salePrice, BigDecimal sourcePrice, BigDecimal marginPercent,
                           List<String> imageUrls, Variant simpleVariant, List<Variant> variants,
                           String revision) {}
 
-    private record Row(long id, String source, String reference, String name, String description, Long categoryId,
+    private record Row(long id, String source, String reference, String name, String description, Long categoryId, Long supplierId,
                        BigDecimal salePrice, String imageUrls, String updatedAt) {}
-    private record Option(Variant variant, boolean simple, Long supplierId) {}
+    private record Option(Variant variant, boolean simple) {}
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
@@ -65,6 +65,7 @@ public class ProductEditorService {
     private final CategoryService categories;
     private final ManualProductService manualProducts;
     private final CatalogPricingService pricing;
+    private final SupplierService suppliers;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Product read(long id) {
@@ -81,12 +82,13 @@ public class ProductEditorService {
             throw new BusinessException("Selecione uma categoria ou informe um nome novo");
         }
         long company = currentUser.getCurrentCompanyId();
+        pricing.lockCompany(company);
         String newCategory = clean(request.newCategoryName());
         var created = manualProducts.create(new CreateProductRequest(request.reference().strip(), request.name().strip(),
-                request.description(), request.salePrice(), request.categoryId(), newCategory));
+                request.description(), request.salePrice(), request.supplierId(), request.categoryId(), newCategory));
         long id = jdbc.queryForObject("select product_id from catalog_variants where id = ?", Long.class, created.id());
         return save(company, id, new Request(request.reference(), request.name(), request.description(),
-                created.categoryId(), null, request.salePrice(), request.sourcePrice(), request.imageUrls(),
+                created.categoryId(), request.supplierId(), null, request.salePrice(), request.sourcePrice(), request.imageUrls(),
                 request.variants().isEmpty() ? created.id() : null, request.simpleStock(), null, request.variants()), true);
     }
 
@@ -107,6 +109,7 @@ public class ProductEditorService {
         if (manual) {
             requireManualFields(request);
         }
+        long supplier = manual ? suppliers.requireActiveSupplier(company, request.supplierId()) : current.supplierId();
         Long categoryId = resolveCategory(request, current.categoryId());
         String reference = request.reference().strip();
         String name = request.name().strip();
@@ -123,12 +126,12 @@ public class ProductEditorService {
         }
         jdbc.update("""
                 update catalog_company_products
-                set display_reference = ?, display_name = ?, display_description = ?, category_id = ?,
+                set supplier_id = ?, display_reference = ?, display_name = ?, display_description = ?, category_id = ?,
                     category_overridden = case when category_id is distinct from ? then true else category_overridden end,
                     sale_price = ?, margin_percent = case when sale_price is distinct from ? then null else margin_percent end,
                     image_urls = cast(? as jsonb), updated_at = now()
                 where company_id = ? and product_id = ?
-                """, manual ? null : reference, manual ? null : name, manual ? null : request.description(),
+                """, supplier, manual ? null : reference, manual ? null : name, manual ? null : request.description(),
                 manual ? null : categoryId, manual ? null : categoryId, request.salePrice(), request.salePrice(), gallery, company, id);
 
         Map<Long, Option> byId = existing.stream()
@@ -139,9 +142,7 @@ public class ProductEditorService {
             Option simple = request.simpleVariantId() == null
                     ? existing.stream().filter(Option::simple).findFirst().orElse(null)
                     : requireOption(request.simpleVariantId(), byId);
-            Long supplier = existing.stream().map(Option::supplierId).filter(java.util.Objects::nonNull)
-                    .findFirst().orElse(null);
-            long variantId = simple == null ? addOption(company, id, supplier) : simple.variant().id();
+            long variantId = simple == null ? addOption(company, id) : simple.variant().id();
             keep.add(variantId);
             if (simple != null && simple.variant().integrated()) {
                 jdbc.update("update catalog_company_variants set simple = true where company_id = ? and variant_id = ?",
@@ -150,15 +151,13 @@ public class ProductEditorService {
                 editOption(company, variantId, true, false, null, null, null, request.simpleStock(), "[]");
             }
         } else {
-            Long supplier = existing.stream().map(Option::supplierId).filter(java.util.Objects::nonNull)
-                    .findFirst().orElse(null);
             for (VariantRequest variant : request.variants()) {
                 String variantReference = clean(variant.reference());
                 if (variantReference != null && !requestedReferences.add(variantReference.toLowerCase(Locale.ROOT))) {
                     throw new BusinessException("Informe referências diferentes para as variações do produto");
                 }
                 Option option = variant.id() == null ? null : requireOption(variant.id(), byId);
-                long variantId = option == null ? addOption(company, id, supplier) : option.variant().id();
+                long variantId = option == null ? addOption(company, id) : option.variant().id();
                 if (!keep.add(variantId)) {
                     throw new BusinessException("Uma variação foi informada mais de uma vez");
                 }
@@ -202,7 +201,7 @@ public class ProductEditorService {
         }
         Long id = request.categoryId();
         if (id != null && !id.equals(current)) {
-            categories.findActiveCategoryById(id);
+            categories.lockActiveCategory(id);
         }
         return id;
     }
@@ -215,15 +214,15 @@ public class ProductEditorService {
         return option;
     }
 
-    private long addOption(long company, long product, Long supplier) {
+    private long addOption(long company, long product) {
         long id = jdbc.queryForObject("""
                 insert into catalog_variants (product_id, owner_company_id, reference)
                 values (?, ?, ?) returning id
                 """, Long.class, product, company, UUID.randomUUID().toString());
         jdbc.update("""
-                insert into catalog_company_variants (company_id, variant_id, supplier_id, confirmation_status)
-                values (?, ?, ?, 'PRESENT')
-                """, company, id, supplier);
+                insert into catalog_company_variants (company_id, variant_id, confirmation_status)
+                values (?, ?, 'PRESENT')
+                """, company, id);
         return id;
     }
 
@@ -252,7 +251,7 @@ public class ProductEditorService {
         BigDecimal origin = options.stream().map(Option::variant).map(Variant::sourcePrice)
                 .filter(java.util.Objects::nonNull).max(BigDecimal::compareTo).orElse(null);
         return new Product(id, product.source(), product.reference(), product.name(), product.description(),
-                product.categoryId(), product.salePrice(), origin, CatalogPricingService.calculateMargin(origin, product.salePrice()),
+                product.categoryId(), product.supplierId(), product.salePrice(), origin, CatalogPricingService.calculateMargin(origin, product.salePrice()),
                 images, simple == null ? null : simple.variant(),
                 simple == null ? options.stream().map(Option::variant).toList() : List.of(), revision(product, options));
     }
@@ -262,20 +261,20 @@ public class ProductEditorService {
                 select p.id, p.source, coalesce(cp.display_reference, p.reference) as reference,
                        coalesce(cp.display_name, p.name, p.reference) as name,
                        case when cp.display_name is null then p.description else cp.display_description end as description,
-                       coalesce(cp.category_id, p.category_id) as category_id, cp.sale_price, cp.image_urls, cp.updated_at
+                       coalesce(cp.category_id, p.category_id) as category_id, cp.supplier_id, cp.sale_price, cp.image_urls, cp.updated_at
                 from catalog_company_products cp join catalog_products p on p.id = cp.product_id
                 where cp.company_id = ? and p.id = ? and p.active
                   and (p.owner_company_id = cp.company_id or p.owner_company_id is null)
                 """ + (lock ? " for update of cp" : ""), (rs, row) -> new Row(rs.getLong("id"), rs.getString("source"),
                 rs.getString("reference"), rs.getString("name"), rs.getString("description"),
-                rs.getObject("category_id", Long.class), rs.getBigDecimal("sale_price"), rs.getString("image_urls"),
+                rs.getObject("category_id", Long.class), rs.getLong("supplier_id"), rs.getBigDecimal("sale_price"), rs.getString("image_urls"),
                 rs.getString("updated_at")),
                 company, id).stream().findFirst().orElseThrow(() -> new NotFoundException("Produto não encontrado"));
     }
 
     private List<Option> options(long company, long id, String productReference) {
         return jdbc.query("""
-                select v.id, v.external_code is not null as integrated, cv.simple, cv.supplier_id,
+                select v.id, v.external_code is not null as integrated, cv.simple,
                        case when cv.edited then cv.display_reference else v.reference end as reference,
                        case when cv.edited then cv.color else v.primary_color end as color,
                        cv.size, cv.source_price, cv.image_urls, v.image_url,
@@ -288,7 +287,7 @@ public class ProductEditorService {
                 rs.getBoolean("simple") ? productReference : rs.getString("reference"), rs.getString("color"),
                 rs.getString("size"), rs.getObject("stock", Long.class), rs.getBigDecimal("source_price"),
                 rs.getBoolean("integrated"), decodeUrls(rs.getString("image_urls"), rs.getString("image_url"))),
-                rs.getBoolean("simple"), rs.getObject("supplier_id", Long.class)), company, id);
+                rs.getBoolean("simple")), company, id);
     }
 
     private String revision(Row product, List<Option> options) {

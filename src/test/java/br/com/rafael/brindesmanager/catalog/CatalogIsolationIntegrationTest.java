@@ -61,7 +61,7 @@ class CatalogIsolationIntegrationTest extends CatalogIntegrationSupport {
         assertThat(call(second.user().token(), HttpMethod.GET, "/api/products/" + firstVariant, null)
                 .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(call(second.user().token(), HttpMethod.PUT, "/api/products/" + firstVariant, Map.of(
-                "reference", "INVADIDO", "name", "Invasão", "basePrice", 1, "categoryId", 1))
+                "reference", "INVADIDO", "name", "Invasão", "basePrice", 1, "categoryId", 1, "supplierId", manualSupplier(second.user().token())))
                 .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         assertThat(call(second.user().token(), HttpMethod.GET, "/api/products/dropdown", null).getBody()
                 .toString()).contains("ISO-2").doesNotContain("ISO-1");

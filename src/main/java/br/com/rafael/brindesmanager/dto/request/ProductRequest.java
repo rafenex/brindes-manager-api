@@ -23,6 +23,7 @@ public record ProductRequest(
         BigDecimal basePrice,
 
         @NotNull(message = "A categoria é obrigatória")
-        Long categoryId
+        Long categoryId,
+        @NotNull Long supplierId
 ) {
 }

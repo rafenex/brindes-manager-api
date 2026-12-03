@@ -14,6 +14,7 @@ public record ProductResponse(
         String categoryName,
         LocalDateTime createdAt,
         LocalDateTime updatedAt,
-        String source
+        String source,
+        Long supplierId
 ) {
 }

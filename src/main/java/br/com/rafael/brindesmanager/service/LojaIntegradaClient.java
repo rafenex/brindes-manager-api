@@ -28,7 +28,10 @@ public class LojaIntegradaClient {
     public Outcome test(String token) {
         if (!System.getProperty("jdk.httpclient.HttpClient.log", "").isBlank()
                 || System.getProperty("javax.net.debug") != null
-                || Boolean.getBoolean("jdk.internal.httpclient.debug")) {
+                || Boolean.getBoolean("jdk.internal.httpclient.debug")
+                || Boolean.getBoolean("jdk.httpclient.enableAllMethodRetry")
+                || !Boolean.getBoolean("jdk.httpclient.disableRetryConnect")
+                || !"1".equals(System.getProperty("jdk.httpclient.redirects.retrylimit"))) {
             return Outcome.UNAVAILABLE;
         }
         try {

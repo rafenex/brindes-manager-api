@@ -75,6 +75,8 @@ class XbzCatalogCategoriesIntegrationTest extends CatalogIntegrationSupport {
                 """;
         assertThat(sync(first).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(sync(first).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(call(first.user().token(), HttpMethod.DELETE, "/api/categories/" + existing, null)
+                .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         var categories = call(first.user().token(), HttpMethod.GET, "/api/categories", null).getBody();
         assertThat(categories.size()).isOne();
         assertThat(categories.get(0).path("id").asLong()).isEqualTo(existing);
@@ -117,7 +119,7 @@ class XbzCatalogCategoriesIntegrationTest extends CatalogIntegrationSupport {
         assertThat(call(tenant.user(), HttpMethod.PATCH, categoryPath, Map.of("name", "Alterado"), String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(call(tenant.user(), HttpMethod.PUT, productPath,
-                Map.of("reference", "MUDOU", "name", "Alterado", "basePrice", 99, "categoryId", chosen),
+                Map.of("reference", "MUDOU", "name", "Alterado", "basePrice", 99, "categoryId", chosen, "supplierId", tenant.supplier()),
                 String.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
 
         assertThat(sync(other).getStatusCode()).isEqualTo(HttpStatus.OK);

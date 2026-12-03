@@ -22,6 +22,7 @@ class ProductEditorIntegrationTest extends CatalogIntegrationSupport {
         var owner = fixture();
         var foreign = fixture();
         var request = editorRequest("MAN-021", "Produto próprio");
+        request.put("supplierId", manualSupplier(owner.token()));
         request.put("newCategoryName", "Categoria 021");
         request.put("sourcePrice", 30);
         request.put("simpleStock", 12);

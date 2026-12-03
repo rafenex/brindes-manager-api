@@ -59,6 +59,11 @@ class XbzConnectionIntegrationTest extends SupplierIntegrationSupport {
     void cleanSettings() {
         long company = simulator.company.getAndSet(0);
         if (company != 0) {
+            jdbc.update("delete from catalog_syncs where company_id = ?", company);
+            jdbc.update("delete from catalog_company_variants where company_id = ?", company);
+            jdbc.update("delete from catalog_company_products where company_id = ?", company);
+            jdbc.update("delete from catalog_variants where external_code = 'AUDIT-TEST'");
+            jdbc.update("delete from catalog_products where source = 'XBZ' and reference = 'AUDIT-TEST'");
             jdbc.update("delete from xbz_settings where company_id = ?", company);
             jdbc.update("delete from xbz_request_reservations where company_id = ?", company);
         }
@@ -71,9 +76,9 @@ class XbzConnectionIntegrationTest extends SupplierIntegrationSupport {
         simulator.company.set(company);
         long id = seed(company, "XBZ", "XBZ", true);
         String base = PATH + "/" + id + "/xbz";
-        String test = base + "/test";
+        String sync = base + "/catalog/sync";
 
-        assertThat(call(owner, HttpMethod.POST, test, null, String.class).getStatusCode().value()).isEqualTo(409);
+        assertThat(call(owner, HttpMethod.POST, sync, null, String.class).getStatusCode().value()).isEqualTo(409);
         assertThat(simulator.calls.get()).isZero();
         var headers = new HttpHeaders();
         headers.setBearerAuth(owner.token());
@@ -84,17 +89,11 @@ class XbzConnectionIntegrationTest extends SupplierIntegrationSupport {
                 "fictitious+token/&probe"), String.class).getStatusCode().value()).isEqualTo(200);
 
         int expected = 0;
-        for (var status : List.of(200, 401, 403, 500, 404, -1, -2)) {
+        for (var status : List.of(200, 401, 403, 500, 404, 302, -1, -2)) {
             simulator.status.set(status);
-            var response = call(owner, HttpMethod.POST, test, null, String.class);
-            assertThat(response.getStatusCode().value()).isEqualTo(200);
-            assertThat(response.getBody()).contains(switch (status) {
-                case 200 -> "CONNECTED";
-                case 401 -> "AUTHENTICATION_REJECTED";
-                case 403 -> "ACCESS_DENIED_OR_QUOTA";
-                case 500 -> "PROVIDER_ERROR";
-                default -> "COMMUNICATION_ERROR";
-            }).doesNotContain("catalog-marker", "fictitious");
+            var response = call(owner, HttpMethod.POST, sync, null, String.class);
+            assertThat(response.getStatusCode().value()).isEqualTo(status == 200 ? 200 : 502);
+            assertThat(response.getBody()).doesNotContain("catalog-marker", "fictitious");
             assertThat(simulator.calls.get()).isEqualTo(++expected);
             assertThat(simulator.reservationsAtArrival.get()).isEqualTo(expected);
         }
@@ -103,7 +102,7 @@ class XbzConnectionIntegrationTest extends SupplierIntegrationSupport {
         jdbc.execute("alter table xbz_request_reservations add constraint xbz_test_reservation_failure "
                 + "check (company_id <> " + company + ") not valid");
         try {
-            var failedReservation = call(owner, HttpMethod.POST, test, null, String.class);
+            var failedReservation = call(owner, HttpMethod.POST, sync, null, String.class);
             assertThat(failedReservation.getStatusCode().value()).isEqualTo(503);
             assertThat(simulator.calls.get()).isEqualTo(expected);
         } finally {
@@ -113,7 +112,7 @@ class XbzConnectionIntegrationTest extends SupplierIntegrationSupport {
                 insert into xbz_request_reservations(company_id, reserved_at)
                 select ?, ? from generate_series(1, ?)
                 """, company, OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(1), 24 - expected);
-        var blocked = call(owner, HttpMethod.POST, test, null, String.class);
+        var blocked = call(owner, HttpMethod.POST, sync, null, String.class);
         assertThat(blocked.getStatusCode().value()).isEqualTo(429);
         assertThat(blocked.getBody()).contains("\"remaining\":0");
         assertThat(call(owner, HttpMethod.PUT, base, new UpdateSettings("90000000000999", "fictional-replacement"),
@@ -123,7 +122,7 @@ class XbzConnectionIntegrationTest extends SupplierIntegrationSupport {
         String replacementBase = PATH + "/" + replacement + "/xbz";
         assertThat(call(owner, HttpMethod.PUT, replacementBase, new UpdateSettings("90000000000999", "fictional-new-supplier"),
                 String.class).getBody()).contains("\"remaining\":0");
-        assertThat(call(owner, HttpMethod.POST, replacementBase + "/test", null, String.class)
+        assertThat(call(owner, HttpMethod.POST, replacementBase + "/catalog/sync", null, String.class)
                 .getStatusCode().value()).isEqualTo(429);
         assertThat(simulator.calls.get()).isEqualTo(expected);
         assertThat(output.getAll()).doesNotContain("90000000000999", "fictitious+token", "fictitious%2Btoken", "fictitiousMalformedSecret",
@@ -173,7 +172,10 @@ class XbzConnectionIntegrationTest extends SupplierIntegrationSupport {
                         java.util.concurrent.locks.LockSupport.parkNanos(Duration.ofSeconds(4).toNanos());
                     }
                     if (result < 0) return;
-                    byte[] body = "[{\"name\":\"catalog-marker\"}]".getBytes(StandardCharsets.UTF_8);
+                    if (result == 302) exchange.getResponseHeaders().set("Location", ROUTE);
+                    byte[] body = """
+                            [{"CodigoXbz":"AUDIT-TEST","CodigoAmigavel":"AUDIT-TEST","Nome":"catalog-marker"}]
+                            """.getBytes(StandardCharsets.UTF_8);
                     exchange.sendResponseHeaders(result, body.length);
                     exchange.getResponseBody().write(body);
                 }

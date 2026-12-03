@@ -19,7 +19,7 @@ public class LojaIntegradaService {
     public enum Validity { NOT_CONFIGURED, UNKNOWN, WITHIN_DATE, EXPIRED }
 
     public record Status(boolean configured, LocalDate expiresOn, Validity validity,
-                         LojaIntegradaClient.Outcome lastTest, OffsetDateTime lastTestAt) {}
+                         LojaIntegradaClient.Outcome lastTest, OffsetDateTime lastTestAt, OffsetDateTime lastConfiguredAt) {}
 
     private record Credential(String encryptedToken, LocalDate expiresOn) {
         @Override
@@ -43,8 +43,11 @@ public class LojaIntegradaService {
     @Transactional
     public Status save(String token, LocalDate expiresOn) {
         long company = currentUser.getCurrentCompanyId();
+        if (token != null && (token.length() > 2048 || !token.matches("[!-~]+"))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Informe um Personal Token válido e sem espaços");
+        }
         if (token == null) {
-            int updated = jdbc.update("update loja_integrada_settings set expires_on = ? where company_id = ?",
+            int updated = jdbc.update("update loja_integrada_settings set expires_on = ?, last_configured_at = clock_timestamp() where company_id = ?",
                     expiresOn, company);
             if (updated == 0) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Informe o Personal Token");
@@ -52,17 +55,19 @@ public class LojaIntegradaService {
         } else {
             String encrypted = cipher.encrypt(token, company, 0, PURPOSE);
             jdbc.update("""
-                    insert into loja_integrada_settings (company_id, encrypted_token, expires_on)
-                    values (?, ?, ?)
+                    insert into loja_integrada_settings (company_id, encrypted_token, expires_on, last_configured_at)
+                    values (?, ?, ?, clock_timestamp())
                     on conflict (company_id) do update set encrypted_token = excluded.encrypted_token,
-                        expires_on = excluded.expires_on, last_test = null, last_test_at = null
+                        expires_on = excluded.expires_on, last_configured_at = excluded.last_configured_at,
+                        last_test = null, last_test_at = null
                     """, company, encrypted, expiresOn);
         }
         return read(company);
     }
 
     public void remove() {
-        jdbc.update("delete from loja_integrada_settings where company_id = ?", currentUser.getCurrentCompanyId());
+        long company = currentUser.getCurrentCompanyId();
+        jdbc.update("delete from loja_integrada_settings where company_id = ?", company);
     }
 
     public Status test() {
@@ -72,9 +77,7 @@ public class LojaIntegradaService {
                 """, (row, index) -> new Credential(row.getString("encrypted_token"),
                 row.getObject("expires_on", LocalDate.class)), company).stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Salve o Personal Token antes de testar"));
-        if (validity(credential.expiresOn()) == Validity.EXPIRED) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "A data informada para o token está vencida");
-        }
+        requireValidDate(credential.expiresOn());
         var outcome = client.test(cipher.decrypt(credential.encryptedToken(), company, 0, PURPOSE));
         int updated = jdbc.update("""
                 update loja_integrada_settings set last_test = ?, last_test_at = clock_timestamp()
@@ -86,16 +89,22 @@ public class LojaIntegradaService {
         return read(company);
     }
 
-    private Status read(long company) {
+    private void requireValidDate(LocalDate expiresOn) {
+        if (validity(expiresOn) == Validity.EXPIRED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A data informada para o token está vencida");
+        }
+    }
+
+    public Status read(long company) {
         return jdbc.query("""
-                select expires_on, last_test, last_test_at from loja_integrada_settings where company_id = ?
+                select expires_on, last_test, last_test_at, last_configured_at from loja_integrada_settings where company_id = ?
                 """, (row, index) -> {
             var expiresOn = row.getObject("expires_on", LocalDate.class);
             var lastTest = row.getString("last_test");
             return new Status(true, expiresOn, validity(expiresOn),
                     lastTest == null ? null : LojaIntegradaClient.Outcome.valueOf(lastTest),
-                    row.getObject("last_test_at", OffsetDateTime.class));
-        }, company).stream().findFirst().orElse(new Status(false, null, Validity.NOT_CONFIGURED, null, null));
+                    row.getObject("last_test_at", OffsetDateTime.class), row.getObject("last_configured_at", OffsetDateTime.class));
+        }, company).stream().findFirst().orElse(new Status(false, null, Validity.NOT_CONFIGURED, null, null, null));
     }
 
     private Validity validity(LocalDate expiresOn) {

@@ -49,8 +49,10 @@ public class XbzCatalogSyncRepository {
         return jdbc.query("""
                 select s.company_id, s.id
                 from suppliers s
-                join xbz_settings x on x.supplier_id = s.id and x.company_id = s.company_id
                 where s.active and s.integration_type = 'XBZ'
+                    and exists (
+                        select 1 from xbz_settings x where x.supplier_id = s.id and x.company_id = s.company_id
+                    )
                 order by s.company_id
                 """, (row, index) -> new Target(row.getLong("company_id"), row.getLong("id")));
     }
@@ -82,7 +84,7 @@ public class XbzCatalogSyncRepository {
         if (owned.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A tentativa de sincronização XBZ expirou");
         }
-        int count = catalog.upsert(company, supplier, data);
+        int count = catalog.upsert(company, data);
         catalog.reconcile(company, data);
         int updated = jdbc.update("""
                 update catalog_syncs set last_success_at = clock_timestamp(), last_product_count = ?,
@@ -93,6 +95,23 @@ public class XbzCatalogSyncRepository {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A tentativa de sincronização XBZ expirou");
         }
         return summary(company);
+    }
+
+    public record Operation(String outcome, OffsetDateTime at) {}
+
+    public void recordOutcome(long company, UUID attempt, String outcome) {
+        jdbc.update("""
+                update catalog_syncs set last_outcome = ?, last_operation_at = clock_timestamp()
+                where company_id = ? and attempt_id = ?
+                """, outcome, company, attempt);
+    }
+
+    public Operation lastOperation(long company) {
+        return jdbc.query("""
+                select last_outcome, last_operation_at from catalog_syncs
+                where company_id = ? and last_outcome is not null
+                """, (row, index) -> new Operation(row.getString(1), row.getObject(2, OffsetDateTime.class)), company)
+                .stream().findFirst().orElse(null);
     }
 
     public Summary summary(long company) {

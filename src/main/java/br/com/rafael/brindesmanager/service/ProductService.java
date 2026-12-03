@@ -45,7 +45,7 @@ public class ProductService {
         var products = jdbc.query("""
                 select v.id, coalesce(v.reference, p.reference) as reference,
                        coalesce(v.name, p.name, p.reference) as name,
-                       v.description, cv.source_price, p.active, c.id as category_id,
+                       v.description, cv.source_price, p.active, c.id as category_id, cp.supplier_id,
                        c.name as category_name, p.created_at::timestamp, p.updated_at::timestamp
                 """ + XBZ_PRODUCT + """
                 join catalog_company_products cp on cp.product_id = p.id and cp.company_id = cv.company_id
@@ -55,7 +55,7 @@ public class ProductService {
                 rs.getString("name"), rs.getString("description"), rs.getBigDecimal("source_price"),
                 rs.getBoolean("active"), rs.getObject("category_id", Long.class), rs.getString("category_name"),
                 rs.getObject("created_at", LocalDateTime.class), rs.getObject("updated_at", LocalDateTime.class),
-                "XBZ"), company, id);
+                "XBZ", rs.getLong("supplier_id")), company, id);
         return products.isEmpty() ? manualProducts.findById(id) : products.getFirst();
     }
 
@@ -63,7 +63,7 @@ public class ProductService {
     public void updateXbzCategory(long variantId, Long categoryId) {
         long company = currentUser.getCurrentCompanyId();
         if (categoryId != null) {
-            categories.findActiveCategoryById(categoryId);
+            categories.lockActiveCategory(categoryId);
         }
         int updated = jdbc.update("""
                 update catalog_company_products cp

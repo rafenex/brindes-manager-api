@@ -34,7 +34,7 @@ class OrderCatalogIntegrationTest {
             jdbc.update("delete from catalog_company_products where company_id = ?", company);
             jdbc.update("delete from catalog_variants where owner_company_id = ?", company);
             jdbc.update("delete from catalog_products where owner_company_id = ?", company);
-            for (String table : List.of("products", "categories", "customers", "app_users", "companies")) {
+            for (String table : List.of("products", "categories", "customers", "suppliers", "app_users", "companies")) {
                 jdbc.update("delete from " + table + " where " + (table.equals("companies") ? "id" : "company_id") + " = ?", company);
             }
         }
@@ -44,7 +44,7 @@ class OrderCatalogIntegrationTest {
     void returnsCustomerCompanyOnListedAndUpdatedOrders() {
         var owner = fixture();
         var other = fixture();
-        var created = order(owner, List.of(item("p1")), List.of(product("p1", "LIST-1")));
+        var created = order(owner, List.of(item("p1")), List.of(product(owner, "p1", "LIST-1")));
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         long id = created.getBody().path("id").asLong();
 
@@ -71,7 +71,7 @@ class OrderCatalogIntegrationTest {
         var fixture = fixture();
         var draft = Map.of("companyName", "Cliente do pedido", "postalCode", "01001-000");
         var body = Map.of("customerDraft", draft, "items", List.of(item("p1"), item("p2")),
-                "productDrafts", List.of(product("p1", "SAME"), product("p2", "same")),
+                "productDrafts", List.of(product(fixture, "p1", "SAME"), product(fixture, "p2", "same")),
                 "categoryDrafts", List.of(Map.of("key", "c", "name", "Categoria nova")));
         assertThat(call(fixture.token(), HttpMethod.POST, "/api/orders", body).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
@@ -81,7 +81,7 @@ class OrderCatalogIntegrationTest {
         }
 
         var valid = new java.util.HashMap<String, Object>(body);
-        valid.put("productDrafts", List.of(product("p1", "FIRST"), product("p2", "SECOND")));
+        valid.put("productDrafts", List.of(product(fixture, "p1", "FIRST"), product(fixture, "p2", "SECOND")));
         valid.put("customerId", fixture.customer());
         assertThat(call(fixture.token(), HttpMethod.POST, "/api/orders", valid).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
@@ -106,7 +106,7 @@ class OrderCatalogIntegrationTest {
     void reusesDraftsAndKeepsLegacyCreateAndEdit() {
         var fixture = fixture();
         var created = order(fixture, List.of(item("p1"), item("p1"), item("p2")),
-                List.of(product("p1", "REF1"), product("p2", "REF2")));
+                List.of(product(fixture, "p1", "REF1"), product(fixture, "p2", "REF2")));
         assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         JsonNode items = created.getBody().path("items");
         assertThat(items.size()).isEqualTo(3);
@@ -128,12 +128,12 @@ class OrderCatalogIntegrationTest {
     @Test
     void updatesOrderWithCatalogAndRollsBackOnAnInvalidExistingProduct() {
         var fixture = fixture();
-        var original = order(fixture, List.of(item("p1")), List.of(product("p1", "ORIGINAL")));
+        var original = order(fixture, List.of(item("p1")), List.of(product(fixture, "p1", "ORIGINAL")));
         assertThat(original.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         String path = "/api/orders/" + original.getBody().path("id").asLong();
         long productId = original.getBody().path("items").get(0).path("productId").asLong();
         var body = new java.util.HashMap<String, Object>(Map.of("customerId", fixture.customer(),
-                "productDrafts", List.of(product("p2", "NOVO")),
+                "productDrafts", List.of(product(fixture, "p2", "NOVO")),
                 "categoryDrafts", List.of(Map.of("key", "c", "name", "Categoria nova")),
                 "items", List.of(item("p2"), Map.of("productId", Long.MAX_VALUE, "quantity", 1))));
 
@@ -157,10 +157,10 @@ class OrderCatalogIntegrationTest {
     @Test
     void rejectsUnlinkedDraftsAndRollsBackAfterLaterConflict() {
         var fixture = fixture();
-        var orphan = order(fixture, List.of(item("unknown")), List.of(product("p1", "REF")));
+        var orphan = order(fixture, List.of(item("unknown")), List.of(product(fixture, "p1", "REF")));
         assertThat(orphan.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
         var conflict = order(fixture, List.of(item("p1"), item("p2")),
-                List.of(product("p1", "DUP"), product("p2", "dup")));
+                List.of(product(fixture, "p1", "DUP"), product(fixture, "p2", "dup")));
         assertThat(conflict.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         assertThat(conflict.getBody().toString()).contains("dup");
         for (String table : List.of("categories", "products", "customer_orders")) {
@@ -173,9 +173,9 @@ class OrderCatalogIntegrationTest {
         var fixture = fixture();
         var other = fixture();
         var first = CompletableFuture.supplyAsync(() ->
-                order(fixture, List.of(item("p1")), List.of(product("p1", "RACE1"))));
+                order(fixture, List.of(item("p1")), List.of(product(fixture, "p1", "RACE1"))));
         var second = CompletableFuture.supplyAsync(() ->
-                order(fixture, List.of(item("p2")), List.of(product("p2", "RACE2"))));
+                order(fixture, List.of(item("p2")), List.of(product(fixture, "p2", "RACE2"))));
         var results = List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS));
         assertThat(results.stream().map(ResponseEntity::getStatusCode).toList())
                 .containsExactlyInAnyOrder(HttpStatus.CREATED, HttpStatus.CONFLICT);
@@ -216,8 +216,8 @@ class OrderCatalogIntegrationTest {
         return Map.of("productDraftKey", key, "quantity", 1);
     }
 
-    private Map<String, Object> product(String key, String reference) {
-        return Map.of("key", key, "reference", reference, "name", reference, "basePrice", 10, "categoryDraftKey", "c");
+    private Map<String, Object> product(Fixture fixture, String key, String reference) {
+        return Map.of("key", key, "reference", reference, "name", reference, "basePrice", 10, "supplierId", fixture.supplier(), "categoryDraftKey", "c");
     }
 
     private Fixture fixture() {
@@ -229,7 +229,11 @@ class OrderCatalogIntegrationTest {
         var customer = call(auth.token(), HttpMethod.POST, "/api/customers",
                 Map.of("companyName", "Cliente", "name", "Contato"));
         assertThat(customer.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        return new Fixture(auth.token(), company, customer.getBody().path("id").asLong());
+        long supplier = jdbc.queryForObject("""
+                insert into suppliers (company_id, name, integration_type, created_at)
+                values (?, 'Fornecedor de teste', 'MANUAL', now()) returning id
+                """, Long.class, company);
+        return new Fixture(auth.token(), company, customer.getBody().path("id").asLong(), supplier);
     }
 
     private ResponseEntity<JsonNode> call(String token, HttpMethod method, String route, Object body) {
@@ -238,5 +242,5 @@ class OrderCatalogIntegrationTest {
         return http.exchange(route, method, new HttpEntity<>(body, headers), JsonNode.class);
     }
 
-    private record Fixture(String token, long company, long customer) {}
+    private record Fixture(String token, long company, long customer, long supplier) {}
 }

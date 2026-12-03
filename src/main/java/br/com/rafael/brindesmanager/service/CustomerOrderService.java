@@ -100,12 +100,12 @@ public class CustomerOrderService {
         for (var entry : products.entrySet()) {
             var draft = entry.getValue();
             Category category = draft.categoryId() != null
-                    ? categoryService.findActiveCategoryById(draft.categoryId())
+                    ? categoryService.lockActiveCategory(draft.categoryId())
                     : createdCategories.computeIfAbsent(draft.categoryDraftKey(),
                             key -> createCategory(categories.get(key).name()));
             try {
                 createdProducts.put(entry.getKey(), manualProductService.createForOrder(
-                        draft.reference(), draft.name(), draft.description(), draft.basePrice(), category));
+                        draft.reference(), draft.name(), draft.description(), draft.basePrice(), draft.supplierId(), category));
             } catch (DataIntegrityViolationException ex) {
                 if (isConstraint(ex, "uk_catalog_products_manual_reference")
                         || isConstraint(ex, "uk_catalog_variants_manual_reference")) {

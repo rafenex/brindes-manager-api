@@ -26,20 +26,14 @@ public class XbzClient {
     private static final Logger log = LoggerFactory.getLogger(XbzClient.class);
     private final HttpClient client;
     private final URI endpoint;
-    private final Duration testTimeout;
     private final Duration catalogTimeout;
 
-    public XbzClient(HttpClient client, URI endpoint, Duration timeout) {
-        this(client, endpoint, timeout, timeout);
-    }
-
-    public XbzClient(HttpClient client, URI endpoint, Duration testTimeout, Duration catalogTimeout) {
+    public XbzClient(HttpClient client, URI endpoint, Duration catalogTimeout) {
         if (catalogTimeout.isZero() || catalogTimeout.isNegative()) {
             throw new IllegalArgumentException("O timeout do catálogo XBZ deve ser positivo");
         }
         this.client = client;
         this.endpoint = endpoint;
-        this.testTimeout = testTimeout;
         this.catalogTimeout = catalogTimeout;
     }
 
@@ -58,11 +52,6 @@ public class XbzClient {
     }
 
     record Download(Outcome outcome, XbzCatalogReader.Catalog catalog, boolean invalid) {}
-
-    Outcome test(XbzSettingsService.Credentials credentials) {
-        return exchange(credentials, testTimeout, "test", HttpResponse.BodyHandlers.discarding(), (body, progress) -> null)
-                .outcome();
-    }
 
     Download download(XbzSettingsService.Credentials credentials, XbzCatalogReader reader) {
         return exchange(credentials, catalogTimeout, "catalog", info -> info.statusCode() == 200
@@ -133,7 +122,7 @@ public class XbzClient {
                 return handler.apply(info);
             });
             int status = response.statusCode();
-            if (status != 200 || "test".equals(operation)) return new Download(outcome(status), null, false);
+            if (status != 200) return new Download(outcome(status), null, false);
             metrics.catalogStarted = System.nanoTime();
             try {
                 return new Download(Outcome.CONNECTED, consumer.read(response.body(), metrics.progress), false);

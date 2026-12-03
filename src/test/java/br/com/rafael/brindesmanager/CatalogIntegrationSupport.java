@@ -55,6 +55,16 @@ public abstract class CatalogIntegrationSupport extends XbzCatalogTestFixtures {
         return new Fixture(user, company, customer.getBody().path("id").asLong());
     }
 
+    protected long manualSupplier(String token) {
+        var suppliers = call(token, HttpMethod.GET, PATH, null).getBody();
+        for (var supplier : suppliers) {
+            if ("MANUAL".equals(supplier.path("integrationType").asText()) && supplier.path("active").asBoolean()) {
+                return supplier.path("id").asLong();
+            }
+        }
+        return call(token, HttpMethod.POST, PATH, request("Fornecedor de teste", "MANUAL")).getBody().path("id").asLong();
+    }
+
     public JsonNode createProduct(Fixture fixture, String reference, String name, BigDecimal basePrice,
                                   String categoryName) {
         return createProduct(fixture.token(), reference, name, basePrice, categoryName);
@@ -67,6 +77,7 @@ public abstract class CatalogIntegrationSupport extends XbzCatalogTestFixtures {
                 "name", name,
                 "description", "Descrição de " + name,
                 "basePrice", basePrice,
+                "supplierId", manualSupplier(token),
                 "newCategoryName", categoryName));
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return response.getBody();
@@ -79,6 +90,7 @@ public abstract class CatalogIntegrationSupport extends XbzCatalogTestFixtures {
                 "name", name,
                 "description", "Descrição de " + name,
                 "basePrice", basePrice,
+                "supplierId", manualSupplier(token),
                 "categoryId", categoryId));
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         return response.getBody();

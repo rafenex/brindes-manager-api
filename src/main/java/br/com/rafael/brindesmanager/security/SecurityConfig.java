@@ -50,7 +50,7 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/swagger-ui.html"
                         ).permitAll()
-                        .requestMatchers("/api/users/**", "/api/integrations/loja-integrada",
+                        .requestMatchers("/api/users/**", "/api/integrations/xbz", "/api/integrations/xbz/**", "/api/integrations/loja-integrada",
                                 "/api/integrations/loja-integrada/**").hasRole("ADMIN")
                         .requestMatchers("/api/catalog/*/pricing").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/products", "/api/products/editor").hasRole("ADMIN")

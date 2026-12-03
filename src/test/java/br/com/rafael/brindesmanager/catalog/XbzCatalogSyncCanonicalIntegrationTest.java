@@ -31,10 +31,11 @@ class XbzCatalogSyncCanonicalIntegrationTest extends CatalogIntegrationSupport {
                        v.name, v.description, v.primary_color, v.source_category,
                        v.image_url, v.height, v.width, v.depth, v.active as variant_active,
                        cv.source_price, cv.source_stock, cv.stock_reported_in_latest,
-                       cv.confirmation_status, cv.supplier_id
+                       cv.confirmation_status, cp.supplier_id
                 from catalog_company_variants cv
                 join catalog_variants v on v.id = cv.variant_id
                 join catalog_products p on p.id = v.product_id
+                join catalog_company_products cp on cp.company_id = cv.company_id and cp.product_id = p.id
                 where cv.company_id = ? and v.external_code = 'C1'
                 """, tenant.company());
 

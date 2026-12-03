@@ -55,6 +55,9 @@ class CatalogMigrationIntegrationTest extends CatalogIntegrationSupport {
                 jdbc.execute("alter table xbz_catalog_variant add column subcategory text");
                 jdbc.execute("alter table catalog_variants add column source_subcategory text");
                 jdbc.execute("alter table catalog_company_variants add column sale_price numeric(18, 2)");
+                jdbc.execute("alter table catalog_company_variants add column supplier_id bigint");
+                jdbc.execute("alter table catalog_company_products alter column supplier_id set default "
+                        + manualSupplier(fixture.token()));
                 backfill();
                 backfill();
                 jdbc.update("""
@@ -62,6 +65,8 @@ class CatalogMigrationIntegrationTest extends CatalogIntegrationSupport {
                         from catalog_company_variants cv join catalog_variants v on v.id = cv.variant_id
                         where v.product_id = cp.product_id and cv.company_id = cp.company_id and cp.company_id = ?
                         """, fixture.company());
+                jdbc.execute("alter table catalog_company_products alter column supplier_id drop default");
+                jdbc.execute("alter table catalog_company_variants drop column supplier_id");
                 jdbc.execute("alter table catalog_company_variants drop column sale_price");
                 jdbc.execute("alter table catalog_variants drop column source_subcategory");
                 jdbc.execute("alter table xbz_catalog_variant drop column subcategory");

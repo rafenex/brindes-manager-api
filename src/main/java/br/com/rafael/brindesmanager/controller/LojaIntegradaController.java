@@ -35,11 +35,7 @@ public class LojaIntegradaController {
 
     @PutMapping
     public ResponseEntity<LojaIntegradaService.Status> save(@RequestBody SettingsRequest request) {
-        String token = request.token();
-        if (token != null && (token.length() > 2048 || !token.matches("[!-~]+"))) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Informe um Personal Token válido e sem espaços");
-        }
-        return status(service.save(token, request.expiresOn()));
+        return status(service.save(request.token(), request.expiresOn()));
     }
 
     @DeleteMapping
