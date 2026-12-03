@@ -192,6 +192,84 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
     }
 
     @Test
+    void updatesAndWithdrawsLinkedProductsThroughTheSameQueue() {
+        var owner = fixture();
+        var other = fixture();
+        configure(owner, "test-token-update");
+        long unpublished = simple(owner);
+        long product = grouped(owner);
+        jdbc.update("update catalog_variants set height=10.5, width=0 where product_id=?", product);
+        jdbc.update("update catalog_variants set weight_grams=194 where id=(select max(id) from catalog_variants where product_id=?)",
+                product);
+        assertThat(publish(owner, product).getStatusCode()).isEqualTo(HttpStatus.OK);
+        var root = store.products.values().stream().filter(row -> row.path("tipo").asText().equals("atributo"))
+                .findFirst().orElseThrow();
+        long remote = root.path("id").asLong();
+        assertThat(root.path("descricao_completa").asText()).contains("Altura: 10,5 cm", "Peso aproximado: 194 g",
+                "Preço unitário estimado").doesNotContain("Largura", "Área de gravação");
+        var linkedIds = new java.util.HashSet<>(store.products.keySet());
+        var originalPrices = Map.copyOf(store.priceWrites);
+        int writes = store.productWrites;
+        int gallerySize = store.images.size();
+        var path = "/api/catalog/batch";
+        var selection = Map.of("ids", List.of(product, unpublished));
+        jdbc.update("""
+                update catalog_company_variants
+                set confirmation_status='UNCONFIRMED', stock_reported_in_latest=false, source_stock=99
+                where company_id=? and source_stock=3
+                  and variant_id in (select id from catalog_variants where product_id=?)
+                """, owner.company(), product);
+        int calls = store.tokens.size();
+        var preview = call(owner.token(), HttpMethod.POST, path + "/preview/UPDATE", selection).getBody();
+        assertThat(preview.path("eligible").asInt()).isEqualTo(1);
+        assertThat(preview.path("unconfirmedStock").get(0).path("productId").asLong()).isEqualTo(product);
+        assertThat(call(other.token(), HttpMethod.POST, path + "/preview/UPDATE", selection).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(store.tokens).hasSize(calls);
+        jdbc.update("update catalog_products set name='Novo nome' where id=?", product);
+        var job = batches.start(owner.company(), List.of(product), null, LojaBatchService.Operation.UPDATE);
+        batches.processNext();
+        assertThat(batches.progress(owner.company(), job.id()).published()).isEqualTo(1);
+        assertThat(store.products.get(remote).path("nome").asText()).isEqualTo("Novo nome");
+        assertThat(store.products.keySet()).isEqualTo(linkedIds);
+        assertThat(store.priceWrites).isEqualTo(originalPrices);
+        assertThat(store.stock.values()).containsExactly(3L);
+        assertThat(store.images).hasSize(gallerySize);
+        assertThat(store.productWrites).isEqualTo(writes + linkedIds.size());
+        batches.start(owner.company(), List.of(product), null, LojaBatchService.Operation.UPDATE);
+        batches.processNext();
+        assertThat(store.productWrites).isEqualTo(writes + linkedIds.size());
+        jdbc.update("update catalog_company_products set sale_price=33.50 where company_id=? and product_id=?",
+                owner.company(), product);
+        jdbc.update("""
+                update catalog_company_variants set source_stock=17, confirmation_status='PRESENT', stock_reported_in_latest=true
+                where company_id=? and source_stock=99
+                  and variant_id in (select id from catalog_variants where product_id=?)
+                """, owner.company(), product);
+        var inventory = batches.start(owner.company(), List.of(product), null, LojaBatchService.Operation.UPDATE);
+        batches.processNext();
+        assertThat(batches.progress(owner.company(), inventory.id()).published()).isEqualTo(1);
+        assertThat(store.prices.values()).allSatisfy(amount -> assertThat(amount).isEqualByComparingTo("33.50"));
+        assertThat(store.stock.values()).contains(17L);
+        assertThat(store.productWrites).isEqualTo(writes + linkedIds.size());
+        var grade = store.grades.values().iterator().next();
+        var option = (ObjectNode) grade.path("variacoes").get(0);
+        option.put("nome", "Alteração de grade");
+        var incompatible = batches.start(owner.company(), List.of(product), null, LojaBatchService.Operation.UPDATE);
+        batches.processNext();
+        assertThat(batches.progress(owner.company(), incompatible.id()).issues().getFirst().reason())
+                .contains("opção de grade");
+        assertThat(store.productWrites).isEqualTo(writes + linkedIds.size());
+        var withdrawal = batches.start(owner.company(), List.of(product), null, LojaBatchService.Operation.WITHDRAW);
+        batches.processNext();
+        var withdrawn = batches.progress(owner.company(), withdrawal.id());
+        assertThat(withdrawn.published()).as("%s", withdrawn).isEqualTo(1);
+        assertThat(store.products.get(remote).path("ativo").asBoolean()).isFalse();
+        assertThat(store.products.keySet()).isEqualTo(linkedIds);
+        assertThat(batches.history(owner.company()).getFirst().operation()).isEqualTo(LojaBatchService.Operation.WITHDRAW);
+    }
+
+    @Test
     void rejectsUnpricedInactiveCategoriesAndForeignRequestsBeforeContactingStore() {
         var owner = fixture();
         var other = fixture();
@@ -538,6 +616,7 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         private final Map<Long, ObjectNode> images = new LinkedHashMap<>();
         private final Map<String, ObjectNode> imageAssociations = new LinkedHashMap<>();
         private int associationWrites;
+        private int productWrites;
         private final Map<Long, BigDecimal> prices = new LinkedHashMap<>();
         private final Map<Long, Integer> priceWrites = new LinkedHashMap<>();
         private final Map<Long, Long> stock = new LinkedHashMap<>();
@@ -603,6 +682,10 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
             long id = LojaIntegradaPublicationStore.resourceId(path);
             return switch (path.substring(0, path.lastIndexOf('/'))) {
                 case "/v1/produto" -> products.get(id).deepCopy();
+                case "/v1/produto_preco" -> json.createObjectNode().put("cheio", prices.get(id))
+                        .put("sob_consulta", false).putNull("promocional");
+                case "/v1/produto_estoque" -> json.createObjectNode().put("gerenciado", stock.containsKey(id))
+                        .put("quantidade", stock.getOrDefault(id, -1L));
                 case "/v1/grades" -> grades.get(id).deepCopy();
                 case "/v1/produto_imagem" -> images.get(id).deepCopy();
                 default -> throw new AssertionError(path);
@@ -682,6 +765,7 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
                 if (payload.path("ativo").asBoolean() && !payload.path("tipo").asText().equals("atributo")) {
                     assertThat(prices).containsKey(id);
                 }
+                productWrites++;
                 products.put(id, payload.deepCopy().put("id", id));
             } else throw new AssertionError(path);
             return json.createObjectNode();

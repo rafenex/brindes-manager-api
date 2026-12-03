@@ -33,15 +33,18 @@ class XbzCatalogUpdateIntegrationTest extends XbzCatalogTestFixtures {
                 """, first.company(), category);
         var internalBefore = jdbc.queryForList("select * from products where company_id = ?", first.company());
         simulator.body = """
-                [{"CodigoXbz":"001","CodigoAmigavel":"NOVA","Nome":"Alterada","PrecoVenda":25.50,"QuantidadeDisponivel":21},
+                [{"CodigoXbz":"001","CodigoAmigavel":"NOVA","Nome":"Alterada","PrecoVenda":25.50,"QuantidadeDisponivel":21,"Peso":"194,00"},
                  {"CodigoXbz":"003","CodigoAmigavel":"BOLSA"},{"CodigoXbz":"004","CodigoAmigavel":"BOLSA"}]
                 """;
-        assertThat(sync(first).getBody()).contains("\"unconfirmedVariantCount\":1");
+        assertThat(sync(first).getBody()).contains("\"unconfirmedVariantCount\":1",
+                "\"productCount\":2", "\"catalogProductCount\":3", "\"notReceivedProductCount\":1");
         assertThat(sync(first).getBody()).contains("\"unconfirmedVariantCount\":1");
         assertThat(jdbc.queryForObject("""
                 select p.reference from catalog_variants v join catalog_products p on p.id = v.product_id
                 where v.external_code = '001'
                 """, String.class)).isEqualTo("NOVA");
+        assertThat(jdbc.queryForObject("select weight_grams from catalog_variants where external_code='001'",
+                java.math.BigDecimal.class)).isEqualByComparingTo("194");
         assertThat(origin(first, "002")).containsEntry("confirmation_status", "UNCONFIRMED").containsEntry("source_stock", 8L);
         assertThat(origin(first, "001")).containsEntry("source_stock", 21L);
         assertThat((java.math.BigDecimal) origin(first, "001").get("source_price")).isEqualByComparingTo("25.50");
@@ -66,7 +69,7 @@ class XbzCatalogUpdateIntegrationTest extends XbzCatalogTestFixtures {
         assertThat(publication.acquire(first.company(), attempt)).isTrue();
         try {
             var variant = new XbzCatalogReader.Variant("001", "CANECA", null, "Caneca", null, null, null,
-                    null, null, null, null, null, null, 4L);
+                    null, null, null, null, null, null, null, 4L);
             publication.publish(first.company(), first.supplier(), attempt,
                     new XbzCatalogReader.Catalog(List.of(variant), true));
         } finally {

@@ -24,19 +24,28 @@ public class XbzCatalogSyncRepository {
 
     public record Target(long companyId, long supplierId) {}
 
-    public record Summary(Instant completedAt, int productCount, long unconfirmedVariantCount) {}
+    public record Summary(Instant completedAt, int productCount, long unconfirmedVariantCount,
+                          long catalogProductCount, long notReceivedProductCount) {}
 
     static final String SUMMARY_SQL = """
-            select s.last_success_at, s.last_product_count,
-                (with unconfirmed as materialized (
-                     select variant_id from catalog_company_variants
-                     where company_id = s.company_id and confirmation_status = 'UNCONFIRMED'
-                 )
-                 select count(*) from unconfirmed c
-                 join catalog_variants v on v.id = c.variant_id
-                 join catalog_products p on p.id = v.product_id
-                 where v.active and p.source = 'XBZ') as unconfirmed_count
-            from catalog_syncs s where s.company_id = ? and s.last_success_at is not null
+            select s.last_success_at, s.last_product_count, counts.*
+            from catalog_syncs s
+            cross join lateral (
+                select count(*) filter (where visible) as catalog_product_count,
+                       count(*) filter (where visible and not received) as not_received_product_count,
+                       coalesce(sum(unconfirmed), 0) as unconfirmed_count
+                from (
+                    select bool_or(not cv.hidden) as visible,
+                           bool_or(cv.confirmation_status = 'PRESENT') as received,
+                           count(*) filter (where cv.confirmation_status = 'UNCONFIRMED') as unconfirmed
+                    from catalog_company_variants cv
+                    join catalog_variants v on v.id = cv.variant_id
+                    join catalog_products p on p.id = v.product_id
+                    where cv.company_id = s.company_id and v.active and p.source = 'XBZ'
+                    group by v.product_id
+                ) products
+            ) counts
+            where s.company_id = ? and s.last_success_at is not null
             """;
 
     private final JdbcTemplate jdbc;
@@ -121,6 +130,7 @@ public class XbzCatalogSyncRepository {
     static Summary readSummary(ResultSet row) throws SQLException {
         OffsetDateTime completedAt = row.getObject("last_success_at", OffsetDateTime.class);
         return completedAt == null ? null : new Summary(completedAt.toInstant(), row.getInt("last_product_count"),
-                row.getLong("unconfirmed_count"));
+                row.getLong("unconfirmed_count"), row.getLong("catalog_product_count"),
+                row.getLong("not_received_product_count"));
     }
 }

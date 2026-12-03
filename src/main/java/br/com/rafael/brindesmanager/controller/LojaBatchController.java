@@ -24,14 +24,16 @@ public class LojaBatchController {
         return batches.selection(user.getCurrentCompanyId(), q, source, priced, supplierId, categoryId);
     }
 
-    @PostMapping("/preview")
-    LojaBatchService.Preview preview(@RequestBody Selection request) {
-        return batches.preview(user.getCurrentCompanyId(), request.ids(), request.markupPercent());
+    @PostMapping({"/preview", "/preview/{operation}"})
+    LojaBatchService.Preview preview(@RequestBody Selection request,
+                                    @PathVariable(required = false) LojaBatchService.Operation operation) {
+        return batches.preview(user.getCurrentCompanyId(), request.ids(), request.markupPercent(), operation == null ? LojaBatchService.Operation.PUBLISH : operation);
     }
 
-    @PostMapping("/jobs")
-    LojaBatchService.Progress start(@RequestBody Selection request) {
-        return batches.start(user.getCurrentCompanyId(), request.ids(), request.markupPercent());
+    @PostMapping({"/jobs", "/jobs/start/{operation}"})
+    LojaBatchService.Progress start(@RequestBody Selection request,
+                                    @PathVariable(required = false) LojaBatchService.Operation operation) {
+        return batches.start(user.getCurrentCompanyId(), request.ids(), request.markupPercent(), operation == null ? LojaBatchService.Operation.PUBLISH : operation);
     }
 
     @GetMapping("/jobs/latest")

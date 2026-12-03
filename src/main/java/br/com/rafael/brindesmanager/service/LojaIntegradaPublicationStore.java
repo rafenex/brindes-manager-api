@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -63,7 +64,7 @@ class LojaIntegradaPublicationStore {
     }
 
     String option(Session session, long grade, String name) {
-        var options = get(session, GRADES + "/" + grade, "consultar opções").path("variacoes");
+        var options = gradeOptions(session, grade);
         if (!options.isArray()) throw invalid("A Loja Integrada não informou as opções da grade.");
         var values = new ArrayList<JsonNode>();
         options.forEach(values::add);
@@ -81,6 +82,46 @@ class LojaIntegradaPublicationStore {
             }
         }
         return payload;
+    }
+
+    void updateProduct(Session session, JsonNode previous, ObjectNode desired, String operation) {
+        if (!productPayload(previous).equals(desired)) {
+            put(session, PRODUCTS + "/" + id(previous), desired, operation);
+        }
+    }
+
+    void updatePriceAndStock(Session session, JsonNode previous, BigDecimal amount, Long quantity) {
+        var remotePrice = get(session, "/v1/produto_preco/" + id(previous), "consultar preço");
+        BigDecimal current = decimal(remotePrice.path("cheio"));
+        if (current == null || amount.compareTo(current) != 0) {
+            var payload = json.createObjectNode().put("cheio", amount);
+            payload.put("sob_consulta", remotePrice.path("sob_consulta").asBoolean());
+            payload.put("promocional", decimal(remotePrice.path("promocional")));
+            if (remotePrice.hasNonNull("custo")) payload.put("custo", decimal(remotePrice.path("custo")));
+            put(session, "/v1/produto_preco/" + id(previous), payload, "atualizar preço");
+        }
+        if (quantity != null) {
+            var remoteStock = get(session, "/v1/produto_estoque/" + id(previous), "consultar estoque");
+            if (!remoteStock.path("gerenciado").asBoolean() || remoteStock.path("quantidade").asLong(-1) != quantity) {
+                var payload = json.createObjectNode().put("gerenciado", true).put("quantidade", quantity);
+                payload.put("situacao_em_estoque", remoteStock.path("situacao_em_estoque").asInt(0));
+                payload.put("situacao_sem_estoque", remoteStock.path("situacao_sem_estoque").asInt(-1));
+                put(session, "/v1/produto_estoque/" + id(previous), payload, "atualizar estoque");
+            }
+        }
+    }
+
+    private static BigDecimal decimal(JsonNode value) {
+        if (value.isMissingNode() || value.isNull() || value.asText().isBlank()) return null;
+        try {
+            return new BigDecimal(value.asText());
+        } catch (NumberFormatException exception) {
+            throw invalid("A Loja Integrada informou um preço inválido.");
+        }
+    }
+
+    JsonNode gradeOptions(Session session, long grade) {
+        return get(session, GRADES + "/" + grade, "consultar opções").path("variacoes");
     }
 
     void price(Session session, long product, java.math.BigDecimal price) {
@@ -123,6 +164,10 @@ class LojaIntegradaPublicationStore {
     }
 
     void associateImages(Session session, long parent, long option, List<Long> imageIds) {
+        associateImages(session, parent, option, imageIds, false);
+    }
+
+    void associateImages(Session session, long parent, long option, List<Long> imageIds, boolean replace) {
         // The API resolves this segment as the parent product despite the OpenAPI parameter name.
         String path = IMAGES + "/" + parent + "/grade_variacao/" + option;
         var response = get(session, path, "consultar imagens da opção de grade").path("imagens_ids");
@@ -134,10 +179,13 @@ class LojaIntegradaPublicationStore {
             }
             linked.add(image.asLong());
         }
-        if (linked.addAll(imageIds)) {
+        var desired = new LinkedHashSet<Long>();
+        if (!replace) desired.addAll(linked);
+        desired.addAll(imageIds);
+        if (!linked.equals(desired)) {
             var payload = json.createObjectNode();
             var ids = payload.putArray("imagens_ids");
-            linked.forEach(ids::add);
+            desired.forEach(ids::add);
             put(session, path, payload, "associar imagens à opção de grade");
         }
     }

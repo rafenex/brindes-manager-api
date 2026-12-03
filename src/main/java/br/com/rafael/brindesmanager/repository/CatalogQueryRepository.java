@@ -31,8 +31,8 @@ public class CatalogQueryRepository {
     public record Variant(Long id, @JsonIgnore String externalCode, String reference, String name, String description,
                           String primaryColor, String secondaryColor, String sourceCategory,
                           String imageUrl, List<String> imageUrls, String size, BigDecimal height, BigDecimal width,
-                          BigDecimal depth, Boolean active, BigDecimal sourcePrice, BigDecimal salePrice,
-                          Long stockQuantity, Boolean available, String confirmationStatus, String supplierName,
+                          BigDecimal depth, BigDecimal weightGrams, Boolean active, BigDecimal sourcePrice, BigDecimal salePrice,
+                          Long stockQuantity, Long lastKnownStock, Boolean available, String confirmationStatus, String supplierName,
                           @JsonIgnore boolean simple, String commercialName, @JsonIgnore String sourceReference,
                           @JsonIgnore String supplierImage, @JsonIgnore boolean linkedOption) {}
 
@@ -186,13 +186,16 @@ public class CatalogQueryRepository {
                            case when cv.simple and cp.image_urls is not null then array(select jsonb_array_elements_text(cp.image_urls))
                                 when cv.image_urls is null and v.image_url is not null then array[v.image_url]
                                 else array(select jsonb_array_elements_text(cv.image_urls)) end as images, cv.size,
-                           v.height, v.width, v.depth, v.active,
+                           v.height, v.width, v.depth, v.weight_grams, v.active,
                            cv.source_price, cp.sale_price, cv.confirmation_status, cv.simple,
                            s.name as supplier_name, cv.commercial_name, v.reference as source_reference,
                            v.image_url as supplier_image,
                            (lv.external_id is not null or (p.loja_integrada_id is not null and v.loja_integrada_id is not null)) as linked_option,
                            """ + STOCK_QUANTITY + """
-                           as stock_quantity
+                           as stock_quantity,
+                           case when cv.confirmation_status = 'UNCONFIRMED' and cv.source_stock is not null
+                                then greatest(cv.source_stock, 0)
+                                end as last_known_stock
                     from page_variants v
                     join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
                     join catalog_products p on p.id = v.product_id
@@ -217,8 +220,8 @@ public class CatalogQueryRepository {
                     rs.getString("primary_color"), rs.getString("secondary_color"),
                     rs.getString("source_category"),
                     rs.getString("image_url"), imageUrls(rs), rs.getString("size"), rs.getBigDecimal("height"), rs.getBigDecimal("width"),
-                    rs.getBigDecimal("depth"), rs.getBoolean("active"), rs.getBigDecimal("source_price"),
-                    rs.getBigDecimal("sale_price"), stock, stock == null ? null : stock > 0,
+                    rs.getBigDecimal("depth"), rs.getBigDecimal("weight_grams"), rs.getBoolean("active"), rs.getBigDecimal("source_price"),
+                    rs.getBigDecimal("sale_price"), stock, rs.getObject("last_known_stock", Long.class), stock == null ? null : stock > 0,
                     rs.getString("confirmation_status"), rs.getString("supplier_name"), rs.getBoolean("simple"),
                     rs.getString("commercial_name"), rs.getString("source_reference"),
                     rs.getString("supplier_image"), rs.getBoolean("linked_option"));

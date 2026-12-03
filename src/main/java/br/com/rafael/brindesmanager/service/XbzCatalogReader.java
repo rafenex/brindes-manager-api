@@ -31,7 +31,7 @@ public class XbzCatalogReader {
     public record Variant(String code, String groupReference, String commercialReference, String name,
                           String description, String primaryColor,
                           String secondaryColor, String category, String imageUrl,
-                          BigDecimal height, BigDecimal width, BigDecimal depth, BigDecimal price, Long stock) {}
+                          BigDecimal height, BigDecimal width, BigDecimal depth, BigDecimal weightGrams, BigDecimal price, Long stock) {}
 
     static class InvalidCatalog extends IOException {
         InvalidCatalog() { super("Catálogo XBZ inválido"); }
@@ -72,7 +72,7 @@ public class XbzCatalogReader {
                 text(node, "CodigoComposto"), text(node, "Nome"),
                 text(node, "Descricao"), text(node, "CorWebPrincipal"), text(node, "CorWebSecundaria"),
                 text(node, "WebTipo"), image(text(node, "ImageLink")),
-                decimal(node, "Altura"), decimal(node, "Largura"), decimal(node, "Profundidade"),
+                decimal(node, "Altura"), decimal(node, "Largura"), decimal(node, "Profundidade"), weight(node.path("Peso")),
                 decimal(node, "PrecoVenda"), stock.isIntegralNumber() ? stock.longValue() : null);
     }
 
@@ -85,6 +85,16 @@ public class XbzCatalogReader {
     private static String text(JsonNode node, String key) {
         String value = node.path(key).textValue();
         return value == null || value.isBlank() ? null : value;
+    }
+
+    private static BigDecimal weight(JsonNode value) {
+        if (value.isNumber()) return value.decimalValue();
+        if (!value.isTextual()) return null;
+        try {
+            return new BigDecimal(value.asText().strip().replace(',', '.'));
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
     }
 
     private static BigDecimal decimal(JsonNode node, String key) throws InvalidCatalog {

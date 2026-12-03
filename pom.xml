@@ -125,6 +125,7 @@
 				<artifactId>maven-surefire-plugin</artifactId>
 				<configuration>
 					<systemPropertyVariables>
+						<app.loja.batch.enabled>false</app.loja.batch.enabled>
 						<jdk.httpclient.disableRetryConnect>true</jdk.httpclient.disableRetryConnect>
 						<jdk.httpclient.redirects.retrylimit>1</jdk.httpclient.redirects.retrylimit>
 					</systemPropertyVariables>

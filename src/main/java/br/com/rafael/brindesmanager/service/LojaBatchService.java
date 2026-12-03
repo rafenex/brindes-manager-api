@@ -35,15 +35,18 @@ public class LojaBatchService {
     @Value("${app.loja.batch.enabled:true}")
     private boolean workerEnabled;
 
+    public enum Operation { PUBLISH, UPDATE, WITHDRAW }
+
     public record Preview(int total, long eligible, long alreadyPublished, long invalid, long unpriced,
-                          List<PriceLine> prices, List<Issue> issues) {}
+                          List<PriceLine> prices, List<Issue> issues, List<ProductLine> products, List<ProductLine> unconfirmedStock) {}
+    public record ProductLine(long productId, String reference) {}
     public record PriceLine(long productId, String reference, BigDecimal salePrice) {}
-    public record History(long id, String state, OffsetDateTime createdAt) {}
+    public record History(long id, String state, OffsetDateTime createdAt, Operation operation) {}
     public record Issue(long productId, String reference, String reason) {}
     public record Progress(long id, String state, int total, int pending, int published,
-                           int skipped, int failed, int canceled, List<Issue> issues) {}
-    private record Item(long productId, String reference, String reason, boolean published, boolean unpriced, BigDecimal price) {}
-    private record Claim(long job, long company, long product, UUID token) {}
+                           int skipped, int failed, int canceled, List<Issue> issues, Operation operation) {}
+    private record Item(long productId, String reference, String reason, boolean published, boolean unpriced, BigDecimal price, boolean unconfirmedStock) {}
+    private record Claim(long job, long company, long product, UUID token, Operation operation) {}
 
     public List<Long> selection(long company, String query, String source, Boolean priced, Long supplier, Long category) {
         return catalog.selection(company, query, source, priced, supplier, category);
@@ -58,7 +61,7 @@ public class LojaBatchService {
         return ids.stream().distinct().toList();
     }
 
-    private List<Item> items(long company, List<Long> ids, BigDecimal markup) {
+    private List<Item> items(long company, List<Long> ids, BigDecimal markup, Operation operation) {
         if (markup != null) CatalogPricingService.validateMarkup(markup);
         var selected = checkedIds(company, ids);
         var groups = catalog.selectedGroups(company, selected);
@@ -68,10 +71,22 @@ public class LojaBatchService {
                 CatalogQueryRepository.GroupVariant::productId,
                 Collectors.mapping(CatalogQueryRepository.GroupVariant::variant, Collectors.toList())));
         return groups.stream().map(group -> {
+            var productVariants = variants.getOrDefault(group.id(), List.of());
+            boolean unconfirmedStock = operation != Operation.WITHDRAW
+                    && productVariants.stream().anyMatch(variant -> "UNCONFIRMED".equals(variant.confirmationStatus()));
             var state = states.get(group.id());
             boolean published = state != null && state.canWithdraw();
+            if (operation != Operation.PUBLISH) {
+                String reason = !published ? "Produto não publicado." :
+                        operation == Operation.UPDATE ? LojaIntegradaPublicationService.updateBlockReason(
+                                group, productVariants) : null;
+                if (reason == null && links.link(company, group.id(), null).externalId() == null) {
+                    reason = "Produto sem vínculo externo.";
+                }
+                return new Item(group.id(), group.reference(), reason, false, false, null, unconfirmedStock);
+            }
             String reason = published ? "Produto já publicado." : LojaIntegradaPublicationService.publicationBlockReason(
-                    group, variants.getOrDefault(group.id(), List.of()), group.salePrice() != null);
+                    group, productVariants, group.salePrice() != null);
             boolean unpriced = group.salePrice() == null;
             BigDecimal price = null;
             if (reason == null && unpriced) {
@@ -84,40 +99,53 @@ public class LojaBatchService {
                     reason = failure.getMessage();
                 }
             }
-            return new Item(group.id(), group.reference(), reason, published, unpriced, price);
+            return new Item(group.id(), group.reference(), reason, published, unpriced, price, unconfirmedStock);
         }).toList();
     }
 
     public Preview preview(long company, List<Long> ids, BigDecimal markup) {
-        var selection = items(company, ids, markup);
+        return preview(company, ids, markup, Operation.PUBLISH);
+    }
+
+    public Preview preview(long company, List<Long> ids, BigDecimal markup, Operation operation) {
+        var selection = items(company, ids, operation == Operation.PUBLISH ? markup : null, operation);
         return new Preview(selection.size(), selection.stream().filter(i -> i.reason() == null && (!i.unpriced() || i.price() != null)).count(),
                 selection.stream().filter(Item::published).count(),
                 selection.stream().filter(i -> !i.published() && i.reason() != null).count(),
                 selection.stream().filter(i -> i.unpriced() && i.reason() == null).count(),
                 selection.stream().filter(i -> i.price() != null).map(i -> new PriceLine(i.productId(), i.reference(), i.price())).toList(),
                 selection.stream().filter(i -> i.reason() != null)
-                        .map(i -> new Issue(i.productId(), i.reference(), i.reason())).toList());
+                        .map(i -> new Issue(i.productId(), i.reference(), i.reason())).toList(),
+                operation == Operation.PUBLISH ? List.of() : selection.stream().filter(i -> i.reason() == null)
+                        .map(i -> new ProductLine(i.productId(), i.reference())).toList(),
+                selection.stream().filter(i -> i.reason() == null && i.unconfirmedStock())
+                        .map(i -> new ProductLine(i.productId(), i.reference())).toList());
     }
 
     public List<History> history(long company) {
         return jdbc.query("""
-                select id,state,created_at from loja_batch_jobs where company_id=? order by id desc
-                """, (row, n) -> new History(row.getLong(1), row.getString(2), row.getObject(3, OffsetDateTime.class)),
+                select id,state,created_at,operation from loja_batch_jobs where company_id=? order by id desc
+                """, (row, n) -> new History(row.getLong(1), row.getString(2), row.getObject(3, OffsetDateTime.class), Operation.valueOf(row.getString(4))),
                 company);
     }
 
     @Transactional
     public Progress start(long company, List<Long> ids, BigDecimal markup) {
+        return start(company, ids, markup, Operation.PUBLISH);
+    }
+
+    @Transactional
+    public Progress start(long company, List<Long> ids, BigDecimal markup, Operation operation) {
         pricing.lockCompany(company);
-        var selection = items(company, ids, markup);
+        var selection = items(company, ids, operation == Operation.PUBLISH ? markup : null, operation);
         if (markup == null && selection.stream().anyMatch(i -> i.unpriced() && i.reason() == null)) {
             throw new BusinessException("Informe o acréscimo para os produtos sem preço.");
         }
         long job;
         try {
             job = jdbc.queryForObject("""
-                    insert into loja_batch_jobs(company_id,state) values (?,?) returning id
-                    """, Long.class, company, selection.stream().anyMatch(i -> i.reason() == null) ? "ACTIVE" : "DONE");
+                    insert into loja_batch_jobs(company_id,state,operation) values (?,?,?) returning id
+                    """, Long.class, company, selection.stream().anyMatch(i -> i.reason() == null) ? "ACTIVE" : "DONE", operation.name());
         } catch (DuplicateKeyException error) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Já existe um lote em aberto para a empresa.");
         }
@@ -153,11 +181,11 @@ public class LojaBatchService {
                 select j.state,count(i.product_id),
                        count(*) filter (where i.state in ('PENDING','RUNNING')),
                        count(*) filter (where i.state='PUBLISHED'), count(*) filter (where i.state='SKIPPED'),
-                       count(*) filter (where i.state='FAILED'), count(*) filter (where i.state='CANCELED')
+                       count(*) filter (where i.state='FAILED'), count(*) filter (where i.state='CANCELED'), j.operation
                 from loja_batch_jobs j left join loja_batch_items i on i.job_id=j.id
                 where j.company_id=? and j.id=? group by j.id
                 """, (row, n) -> new Progress(job, row.getString(1), row.getInt(2), row.getInt(3),
-                row.getInt(4), row.getInt(5), row.getInt(6), row.getInt(7), issues),
+                row.getInt(4), row.getInt(5), row.getInt(6), row.getInt(7), issues, Operation.valueOf(row.getString(8))),
                 company, job).stream().findFirst().orElseThrow(() -> new NotFoundException("Lote não encontrado."));
     }
 
@@ -208,7 +236,7 @@ public class LojaBatchService {
         UUID token = UUID.randomUUID();
         var claimed = jdbc.query("""
                 with job as (
-                    select j.id,j.company_id from loja_batch_jobs j where j.state='ACTIVE'
+                    select j.id,j.company_id,j.operation from loja_batch_jobs j where j.state='ACTIVE'
                     and exists(select 1 from loja_batch_items i where i.job_id=j.id and
                         ((i.state='PENDING' and i.next_attempt<=clock_timestamp()) or
                          (i.state='RUNNING' and i.lease_until<=clock_timestamp())))
@@ -223,11 +251,27 @@ public class LojaBatchService {
                 )
                 update loja_batch_items i set state='RUNNING',claim=?,lease_until=clock_timestamp()+interval '2 minutes'
                 from item,job where i.job_id=item.job_id and i.product_id=item.product_id
-                returning i.job_id,job.company_id,i.product_id
-                """, (row, n) -> new Claim(row.getLong(1), row.getLong(2), row.getLong(3), token), token);
+                returning i.job_id,job.company_id,i.product_id,job.operation
+                """, (row, n) -> new Claim(row.getLong(1), row.getLong(2), row.getLong(3), token, Operation.valueOf(row.getString(4))), token);
         if (claimed.isEmpty()) return;
         var claim = claimed.getFirst();
         try {
+            if (claim.operation() != Operation.PUBLISH) {
+                if (!publication.isPublished(claim.company(), claim.product())) {
+                    // A recovered withdrawal may already have committed its local status.
+                    var status = links.statuses(claim.company(), List.of(claim.product())).get(claim.product());
+                    boolean withdrawn = claim.operation() == Operation.WITHDRAW
+                            && status != null && "WITHDRAWN".equals(status.state());
+                    complete(claim, withdrawn ? "PUBLISHED" : "SKIPPED", withdrawn ? null : "Produto não publicado.", 0);
+                    return;
+                }
+                var result = claim.operation() == Operation.UPDATE
+                        ? publication.update(claim.company(), claim.product(), () -> renew(claim))
+                        : publication.withdraw(claim.company(), claim.product(), () -> renew(claim));
+                complete(claim, result == null ? "SKIPPED" : "PUBLISHED",
+                        result == null ? "Produto não publicado." : null, 0);
+                return;
+            }
             if (publication.isPublished(claim.company(), claim.product())) {
                 complete(claim, "SKIPPED", "Produto já publicado.", 0);
                 return;
@@ -245,10 +289,12 @@ public class LojaBatchService {
         } catch (ResponseStatusException failure) {
             if (failure.getStatusCode().value() == 429) complete(claim, "PENDING", failure.getReason(), 60);
             else complete(claim, "FAILED", failure.getReason(), 0);
+        } catch (BusinessException failure) {
+            complete(claim, "FAILED", failure.getMessage(), 0);
         } catch (NotFoundException failure) {
             complete(claim, "SKIPPED", "Produto não está mais no catálogo.", 0);
         } catch (RuntimeException failure) {
-            complete(claim, "FAILED", "Não foi possível concluir a publicação.", 0);
+            complete(claim, "FAILED", "Não foi possível concluir a operação.", 0);
         }
     }
 

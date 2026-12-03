@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.util.HtmlUtils;
 
+import java.math.BigDecimal;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.text.Normalizer;
@@ -73,6 +74,101 @@ public class LojaIntegradaPublicationService {
         });
     }
 
+    Status update(long company, long productId, Runnable heartbeat) {
+        return publications.exclusively(company, renew -> {
+            if (!isPublished(company, productId)) return null;
+            var product = publications.product(company, productId);
+            var delivery = validate(company, product);
+            var session = new Session(credentials.requireToken(company, "atualizar"), () -> {
+                heartbeat.run();
+                renew.run();
+            });
+            updateLinked(company, session, product, delivery);
+            return finish(company, productId, "PUBLISHED");
+        });
+    }
+
+    private void updateLinked(long company, Session session, Product product, Delivery delivery) {
+        var group = product.group();
+        long local = group.id();
+        var root = readLinked(company, session, local, null, delivery.sku(), delivery.simple() ? "normal" : "atributo", null);
+        long parent = id(root);
+        var children = new HashMap<Long, JsonNode>();
+        if (!delivery.simple()) {
+            var grades = root.path("grades");
+            Long grade = grades.size() == 1 ? resourceId(grades.get(0).asText()) : null;
+            if (grade == null) throw conflict("A grade existente exige revisão manual.");
+            var options = store.gradeOptions(session, grade);
+            for (var variation : delivery.variants()) {
+                var child = readLinked(company, session, local, variation.product().id(), variation.sku(),
+                        "atributo_opcao", parent);
+                var childOptions = child.path("variacoes");
+                Long option = childOptions.size() == 1 ? resourceId(childOptions.get(0).asText()) : null;
+                boolean matches = false;
+                for (var entry : options) {
+                    if (option != null && entry.path("id").asLong() == option
+                            && variation.label().equalsIgnoreCase(entry.path("nome").asText())) matches = true;
+                }
+                if (!matches) throw conflict("A opção de grade de " + variation.sku() + " exige revisão manual.");
+                children.put(variation.product().id(), child);
+            }
+        }
+
+        long category = store.category(session, group.categoryName());
+        publications.category(company, group.categoryId(), category);
+        var desired = store.productPayload(root).put("nome", group.name())
+                .put("descricao_completa", parentDescription(product, delivery));
+        var categories = root.path("categorias");
+        if (categories.size() != 1 || !Objects.equals(resourceId(categories.get(0).asText()), category)) {
+            desired.putArray("categorias").add("/api/v1/categoria/" + category + "/");
+        }
+
+        var urls = new LinkedHashSet<>(group.imageUrls());
+        delivery.variants().forEach(item -> urls.addAll(images(item.product())));
+        var gallery = publishImages(company, session, local, parent, urls, root);
+        if (delivery.simple()) {
+            Long stock = delivery.variants().isEmpty() ? null : delivery.variants().getFirst().product().stockQuantity();
+            store.updatePriceAndStock(session, root, group.salePrice(), stock);
+        } else {
+            for (var item : delivery.variants()) {
+                var variant = item.product();
+                var child = children.get(variant.id());
+                String name = variant.commercialName() != null ? variant.commercialName()
+                        : variant.name() == null ? group.name() : variant.name();
+                String description = product.editedDescription() || variant.description() == null
+                        ? group.description() : variant.description();
+                var payload = store.productPayload(child).put("nome", name).put("ativo", variant.active())
+                        .put("descricao_completa", descriptionHtml(description) + technicalDetails(variant));
+                store.updatePriceAndStock(session, child, variant.salePrice(), variant.stockQuantity());
+                store.updateProduct(session, child, payload, "atualizar variação");
+                var imageIds = images(variant).stream().map(url -> store.associationImageId(session, gallery.get(url)))
+                        .distinct().toList();
+                store.associateImages(session, parent, resourceId(child.path("variacoes").get(0).asText()), imageIds, true);
+            }
+            for (long obsolete : publications.obsoleteVariants(company, local, children.keySet().stream().toList())) {
+                var child = store.read(session, obsolete);
+                if (Objects.equals(resourceId(child.path("pai").asText()), parent)) {
+                    store.updateProduct(session, child, store.productPayload(child).put("ativo", false),
+                            "desativar variação removida do catálogo");
+                }
+            }
+        }
+        store.updateProduct(session, root, desired, "atualizar produto");
+    }
+
+    private JsonNode readLinked(long company, Session session, long product, Long variant, String sku, String type,
+                                Long parent) {
+        var link = publications.link(company, product, variant);
+        if (link.externalId() == null) throw conflict("Sem vínculo externo para " + sku + ". Revise antes de atualizar.");
+        var remote = store.read(session, link.externalId());
+        if (id(remote) != link.externalId() || !sku.equalsIgnoreCase(remote.path("sku").asText())
+                || !type.equals(remote.path("tipo").asText())
+                || !Objects.equals(parent, resourceId(remote.path("pai").asText()))) {
+            throw conflict("O vínculo de " + sku + " tem SKU, tipo ou produto pai incompatível.");
+        }
+        return remote;
+    }
+
     boolean isPublished(long company, long productId) {
         var state = publications.statuses(company, List.of(productId)).get(productId);
         return state != null && state.canWithdraw();
@@ -88,7 +184,10 @@ public class LojaIntegradaPublicationService {
     }
 
     public Status withdraw(long productId) {
-        long company = currentUser.getCurrentCompanyId();
+        return withdraw(currentUser.getCurrentCompanyId(), productId, () -> {});
+    }
+
+    Status withdraw(long company, long productId, Runnable heartbeat) {
         return publications.exclusively(company, renew -> {
             publications.product(company, productId);
             var link = publications.link(company, productId, null);
@@ -97,10 +196,12 @@ public class LojaIntegradaPublicationService {
             }
             publications.begin(company, productId);
             try {
-                var session = new Session(credentials.requireToken("retirar"), renew);
+                var session = new Session(credentials.requireToken(company, "retirar"), () -> {
+                    heartbeat.run();
+                    renew.run();
+                });
                 var remote = store.read(session, link.externalId());
-                store.put(session, PRODUCTS + "/" + link.externalId(), store.productPayload(remote).put("ativo", false),
-                        "retirar produto");
+                store.updateProduct(session, remote, store.productPayload(remote).put("ativo", false), "retirar produto");
                 return finish(company, productId, "WITHDRAWN");
             } catch (ResponseStatusException failure) {
                 publications.finish(company, productId, "FAILED", failure.getReason());
@@ -117,6 +218,20 @@ public class LojaIntegradaPublicationService {
     private Delivery validate(long company, Product product) {
         var group = product.group();
         return validate(group, catalog.variants(company, List.of(group)).stream().map(entry -> entry.variant()).toList());
+    }
+
+    static String updateBlockReason(Group group, List<Variant> variants) {
+        try {
+            var delivery = validate(group, variants);
+            if (!delivery.simple()) {
+                return delivery.variants().stream().filter(item -> !item.product().linkedOption())
+                        .map(item -> "Sem vínculo externo para " + item.sku() + ". Revise antes de atualizar.")
+                        .findFirst().orElse(null);
+            }
+            return null;
+        } catch (ResponseStatusException failure) {
+            return failure.getReason();
+        }
     }
 
     static String publicationBlockReason(Group group, List<Variant> variants) {
@@ -229,7 +344,7 @@ public class LojaIntegradaPublicationService {
         publications.category(company, group.categoryId(), category);
         var root = store.productPayload(existing)
                 .put("sku", delivery.sku()).put("nome", group.name()).put("tipo", type);
-        root.put("descricao_completa", descriptionHtml(group.description()) + QUOTE_NOTICES);
+        root.put("descricao_completa", parentDescription(product, delivery));
         root.putArray("categorias").add("/api/v1/categoria/" + category + "/");
         if (grade != null && existing == null) {
             root.putArray("grades").add("/api/v1/grades/" + grade);
@@ -286,8 +401,7 @@ public class LojaIntegradaPublicationService {
         var payload = store.productPayload(previous)
                 .put("sku", item.sku()).put("nome", name)
                 .put("tipo", "atributo_opcao").put("pai", uri(parent));
-        if (description == null) payload.putNull("descricao_completa");
-        else payload.put("descricao_completa", descriptionHtml(description));
+        payload.put("descricao_completa", descriptionHtml(description) + technicalDetails(variant));
         if (previous == null) {
             if (grade == null) throw conflict("A grade da nova variação não está disponível.");
             payload.putArray("variacoes").add(store.option(session, grade, label));
@@ -443,6 +557,32 @@ public class LojaIntegradaPublicationService {
         return new LojaVariationLabels.Entry(variant.id(), variant.primaryColor(), variant.secondaryColor(),
                 variant.size(), suffix, variant.commercialName(), variant.name(), variant.description(),
                 variant.supplierImage(), variant.height(), variant.width(), variant.depth());
+    }
+
+    private static String parentDescription(Product product, Delivery delivery) {
+        var representative = delivery.variants().stream().map(Variation::product)
+                .filter(variant -> variant.weightGrams() != null && variant.weightGrams().signum() > 0)
+                .findFirst();
+        String details = representative.map(LojaIntegradaPublicationService::technicalDetails)
+                .orElseGet(() -> delivery.variants().stream().map(Variation::product)
+                        .map(LojaIntegradaPublicationService::technicalDetails).filter(value -> !value.isEmpty())
+                        .findFirst().orElse(""));
+        return descriptionHtml(product.group().description()) + details + QUOTE_NOTICES;
+    }
+
+    private static String technicalDetails(Variant variant) {
+        var fields = new java.util.ArrayList<String>();
+        appendMeasurement(fields, "Altura", variant.height(), "cm");
+        appendMeasurement(fields, "Largura", variant.width(), "cm");
+        appendMeasurement(fields, "Profundidade", variant.depth(), "cm");
+        appendMeasurement(fields, "Peso aproximado", variant.weightGrams(), "g");
+        return fields.isEmpty() ? "" : "<p>" + String.join("<br>", fields) + "</p>";
+    }
+
+    private static void appendMeasurement(List<String> fields, String label, BigDecimal value, String unit) {
+        if (value != null && value.signum() > 0) {
+            fields.add(label + ": " + value.stripTrailingZeros().toPlainString().replace('.', ',') + " " + unit);
+        }
     }
 
     private static String descriptionHtml(String description) {
