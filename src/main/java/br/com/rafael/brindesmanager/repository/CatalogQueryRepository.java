@@ -14,16 +14,25 @@ import java.util.Objects;
 @Repository
 @RequiredArgsConstructor
 public class CatalogQueryRepository {
+    public static final String PRODUCT_DESCRIPTION = """
+            coalesce(case when nullif(btrim(cp.display_description), '') is not null then cp.display_description end,
+            p.description, case when p.source = 'XBZ' then (
+                select v.description from catalog_variants v
+                where v.product_id = p.id and v.active and v.external_code is not null
+                  and nullif(btrim(v.description), '') is not null
+                order by v.external_code, v.id limit 1
+            ) end)
+            """;
 
     public record Group(Long id, String source, String reference, String name, String description,
                         Boolean active, Long categoryId, String categoryName,
-                        BigDecimal marginPercent, List<String> imageUrls) {}
+                        BigDecimal marginPercent, List<String> imageUrls, boolean categoryActive, BigDecimal salePrice) {}
 
     public record Variant(Long id, @JsonIgnore String externalCode, String reference, String name, String description,
                           String primaryColor, String secondaryColor, String sourceCategory,
                           String imageUrl, List<String> imageUrls, String size, BigDecimal height, BigDecimal width,
                           BigDecimal depth, Boolean active, BigDecimal sourcePrice, BigDecimal salePrice,
-                          Long stockQuantity, Boolean available, String confirmationStatus, String supplierName) {}
+                          Long stockQuantity, Boolean available, String confirmationStatus, String supplierName, @JsonIgnore boolean simple) {}
 
     public record GroupVariant(Long productId, Variant variant) {}
     public record GroupPage(long total, List<Group> groups, Summary lastSync) {}
@@ -61,9 +70,10 @@ public class CatalogQueryRepository {
                 with matching as (
                     select p.id, p.source, coalesce(cp.display_reference, p.reference) as reference,
                            coalesce(cp.display_name, p.name, p.reference) as display_name,
-                           case when cp.display_name is null then p.description else cp.display_description end as description,
+                           """ + PRODUCT_DESCRIPTION + """
+                           as description,
                            p.active, c.id as category_id, c.name as category_name,
-                           cp.margin_percent, case when cp.image_urls is not null then
+                           cp.margin_percent, cp.sale_price, c.active as category_active, case when cp.image_urls is not null then
                                array(select jsonb_array_elements_text(cp.image_urls)) end as images
                 """ + FROM + filter.sql() + """
                 ), page as (
@@ -82,7 +92,8 @@ public class CatalogQueryRepository {
             Group group = id == null ? null : new Group(id, rs.getString("source"),
                     rs.getString("reference"), rs.getString("display_name"), rs.getString("description"),
                     rs.getBoolean("active"), rs.getObject("category_id", Long.class), rs.getString("category_name"),
-                    rs.getBigDecimal("margin_percent"), imageUrls(rs));
+                    rs.getBigDecimal("margin_percent"), imageUrls(rs),
+                    rs.getBoolean("category_active"), rs.getBigDecimal("sale_price"));
             return new PageRow(rs.getLong("total"), group, XbzCatalogSyncRepository.readSummary(rs));
         }, args.toArray());
         return new GroupPage(rows.getFirst().total(), rows.stream().map(PageRow::group)
@@ -117,7 +128,7 @@ public class CatalogQueryRepository {
                                 when cv.image_urls is null and v.image_url is not null then array[v.image_url]
                                 else array(select jsonb_array_elements_text(cv.image_urls)) end as images, cv.size,
                            v.height, v.width, v.depth, v.active,
-                           cv.source_price, cp.sale_price, cv.confirmation_status,
+                           cv.source_price, cp.sale_price, cv.confirmation_status, cv.simple,
                            s.name as supplier_name,
                            case when cv.confirmation_status = 'CONFIRMED_ABSENT' then 0
                                 when cv.confirmation_status = 'PRESENT' and cv.stock_reported_in_latest
@@ -146,7 +157,7 @@ public class CatalogQueryRepository {
                     rs.getString("image_url"), imageUrls(rs), rs.getString("size"), rs.getBigDecimal("height"), rs.getBigDecimal("width"),
                     rs.getBigDecimal("depth"), rs.getBoolean("active"), rs.getBigDecimal("source_price"),
                     rs.getBigDecimal("sale_price"), stock, stock == null ? null : stock > 0,
-                    rs.getString("confirmation_status"), rs.getString("supplier_name"));
+                    rs.getString("confirmation_status"), rs.getString("supplier_name"), rs.getBoolean("simple"));
             return new GroupVariant(rs.getLong("product_id"), variant);
         });
     }

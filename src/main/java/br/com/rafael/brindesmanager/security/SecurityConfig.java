@@ -52,7 +52,7 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers("/api/users/**", "/api/integrations/xbz", "/api/integrations/xbz/**", "/api/integrations/loja-integrada",
                                 "/api/integrations/loja-integrada/**").hasRole("ADMIN")
-                        .requestMatchers("/api/catalog/*/pricing").hasRole("ADMIN")
+                        .requestMatchers("/api/catalog/*/pricing", "/api/catalog/*/loja-integrada/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.POST, "/api/products", "/api/products/editor").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/products/*", "/api/products/editor/*").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PATCH, "/api/products/*/category").hasRole("ADMIN")

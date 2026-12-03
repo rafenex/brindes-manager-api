@@ -95,13 +95,22 @@ public class LojaIntegradaService {
         return cipher.decrypt(requireCredential(company).encryptedToken(), company, 0, PURPOSE);
     }
 
+    String requireToken(String action) {
+        long company = currentUser.getCurrentCompanyId();
+        return cipher.decrypt(requireCredential(company, action).encryptedToken(), company, 0, PURPOSE);
+    }
+
     private Credential requireCredential(long company) {
+        return requireCredential(company, "importar");
+    }
+
+    private Credential requireCredential(long company, String action) {
         var credential = jdbc.query("""
                 select encrypted_token, expires_on from loja_integrada_settings where company_id = ?
                 """, (row, index) -> new Credential(row.getString("encrypted_token"),
                 row.getObject("expires_on", LocalDate.class)), company).stream().findFirst()
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT,
-                        "Salve o Personal Token antes de importar"));
+                        "Salve o Personal Token antes de " + action));
         requireValidDate(credential.expiresOn());
         return credential;
     }

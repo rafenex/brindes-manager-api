@@ -1,0 +1,445 @@
+package br.com.rafael.brindesmanager.service;
+
+import br.com.rafael.brindesmanager.repository.CatalogQueryRepository;
+import br.com.rafael.brindesmanager.repository.CatalogQueryRepository.Variant;
+import br.com.rafael.brindesmanager.repository.CatalogQueryRepository.Group;
+import br.com.rafael.brindesmanager.repository.LojaPublicationRepository;
+import br.com.rafael.brindesmanager.repository.LojaPublicationRepository.Product;
+import br.com.rafael.brindesmanager.repository.LojaPublicationRepository.Status;
+import br.com.rafael.brindesmanager.security.CurrentUserService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.util.HtmlUtils;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.regex.Pattern;
+
+import static br.com.rafael.brindesmanager.service.LojaIntegradaPublicationStore.*;
+
+@Service
+@RequiredArgsConstructor
+public class LojaIntegradaPublicationService {
+    private static final Pattern VALID_SKU = Pattern.compile("[A-Za-z0-9_-]+");
+    private static final Pattern INVALID_SKU_CHARACTERS = Pattern.compile("[^A-Za-z0-9_-]+");
+    private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
+    private static final String QUOTE_NOTICES = "<p>Preço unitário estimado. Os valores estão sujeitos à confirmação conforme "
+            + "quantidade, personalização e frete.</p><p>A disponibilidade está sujeita à confirmação no fechamento do pedido.</p>";
+    private record Variation(Variant product, String sku) {}
+    private record Delivery(String sku, boolean simple, List<Variation> variants) {}
+
+    private final CurrentUserService currentUser;
+    private final LojaIntegradaService credentials;
+    private final LojaPublicationRepository publications;
+    private final CatalogQueryRepository catalog;
+    private final LojaIntegradaPublicationStore store;
+    private final ObjectMapper mapper;
+
+    public Status publish(long productId) {
+        long company = currentUser.getCurrentCompanyId();
+        return publications.exclusively(company, renew -> {
+            Product product = publications.product(company, productId);
+            publications.begin(company, productId);
+            try {
+                Delivery delivery = validate(company, product);
+                publish(company, new Session(credentials.requireToken("publicar"), renew), product, delivery);
+                return finish(company, productId, "PUBLISHED");
+            } catch (ResponseStatusException failure) {
+                publications.finish(company, productId, "FAILED", failure.getReason());
+                throw failure;
+            }
+        });
+    }
+
+    public Status withdraw(long productId) {
+        long company = currentUser.getCurrentCompanyId();
+        return publications.exclusively(company, renew -> {
+            publications.product(company, productId);
+            var link = publications.link(company, productId, null);
+            if (link.externalId() == null || !publications.wasPublished(company, productId)) {
+                throw conflict("Publique este produto antes de retirar da Loja Integrada.");
+            }
+            publications.begin(company, productId);
+            try {
+                var session = new Session(credentials.requireToken("retirar"), renew);
+                var remote = store.read(session, link.externalId());
+                store.put(session, PRODUCTS + "/" + link.externalId(), store.productPayload(remote).put("ativo", false),
+                        "retirar produto");
+                return finish(company, productId, "WITHDRAWN");
+            } catch (ResponseStatusException failure) {
+                publications.finish(company, productId, "FAILED", failure.getReason());
+                throw failure;
+            }
+        });
+    }
+
+    private Status finish(long company, long product, String state) {
+        publications.finish(company, product, state, null);
+        return new Status(state, null, "PUBLISHED".equals(state));
+    }
+
+    private Delivery validate(long company, Product product) {
+        var group = product.group();
+        return validate(group, catalog.variants(company, List.of(group)).stream().map(entry -> entry.variant()).toList());
+    }
+
+    static String publicationBlockReason(Group group, List<Variant> variants) {
+        try {
+            validate(group, variants);
+            return null;
+        } catch (ResponseStatusException error) {
+            return error.getReason();
+        }
+    }
+
+    private static Delivery validate(Group group, List<Variant> variants) {
+        if (!group.active()) throw badRequest("Ative o produto antes de publicar.");
+        if (group.categoryId() == null || !group.categoryActive()) {
+            throw badRequest("Selecione uma categoria ativa para publicar o produto.");
+        }
+        String reference = group.reference().strip();
+        if (reference.isBlank()) throw badRequest("Informe a referência comercial do produto.");
+        String parentSku = normalizeSku(reference);
+        boolean simple = variants.isEmpty() || (variants.size() == 1
+                && (variants.getFirst().simple()
+                || ("XBZ".equals(group.source()) && variants.getFirst().primaryColor() == null
+                    && variants.getFirst().size() == null)));
+        var missing = new ArrayList<String>();
+        var resolved = new ArrayList<Variation>();
+        var references = new HashSet<String>();
+        references.add(parentSku.toLowerCase(Locale.ROOT));
+        validateImages(group.imageUrls());
+        for (var variant : variants) {
+            String variantReference = variant.reference() == null ? "" : variant.reference().strip();
+            if (variantReference.isEmpty() || (variantReference.equalsIgnoreCase(reference) && !simple)) {
+                variantReference = reference + "-" + variant.id();
+            }
+            String sku = simple ? parentSku : normalizeSku(variantReference);
+            if (!simple && !references.add(sku.toLowerCase(Locale.ROOT))) {
+                throw badRequest("As referências geram o mesmo SKU na Loja Integrada: " + sku + ".");
+            }
+            if (variant.salePrice() == null || variant.salePrice().signum() < 0) missing.add(variantReference);
+            validateImages(images(variant));
+            resolved.add(new Variation(variant, sku));
+        }
+        if (!missing.isEmpty()) throw badRequest("Informe o preço de venda para: " + String.join(", ", missing));
+        if (group.salePrice() == null || group.salePrice().signum() < 0) throw badRequest("Informe o preço de venda do produto.");
+        return new Delivery(parentSku, simple, resolved);
+    }
+
+    private static String normalizeSku(String reference) {
+        if (VALID_SKU.matcher(reference).matches()) return reference;
+        String ascii = ACCENTS.matcher(Normalizer.normalize(reference, Normalizer.Form.NFD)).replaceAll("");
+        var invalid = INVALID_SKU_CHARACTERS.matcher(ascii);
+        if (ascii.isEmpty() || invalid.matches()) {
+            throw badRequest("A referência " + reference + " não pode gerar um SKU válido na Loja Integrada.");
+        }
+        return invalid.replaceAll("-");
+    }
+
+    private void publish(long company, Session session, Product product, Delivery delivery) {
+        var group = product.group();
+        long local = group.id();
+        String type = delivery.simple() ? "normal" : "atributo";
+        var existing = resolve(company, session, local, null, product.importedId(), delivery.sku(), type, null);
+        var existingVariants = new HashMap<Long, JsonNode>();
+        if (!delivery.simple()) {
+            Long parent = existing == null ? null : id(existing);
+            for (var variation : delivery.variants()) {
+                var variant = variation.product();
+                existingVariants.put(variant.id(), resolve(company, session, local, variant.id(),
+                        imported(company, product, variant), variation.sku(), "atributo_opcao", parent));
+            }
+        }
+
+        Long grade = null;
+        if (!delivery.simple()) {
+            var options = new HashSet<String>();
+            for (var variation : delivery.variants()) {
+                if (existingVariants.get(variation.product().id()) != null) continue;
+                String option = displayOption(variation.product());
+                if (!options.add(option.toLowerCase(Locale.ROOT))) {
+                    throw badRequest("Mais de uma variação usa a opção " + option + ". Diferencie a cor ou o tamanho.");
+                }
+            }
+            if (!options.isEmpty()) {
+                if (existing == null) {
+                    grade = store.colorGrade(session);
+                } else {
+                    var grades = existing.path("grades");
+                    if (!grades.isArray() || grades.size() != 1 || (grade = resourceId(grades.get(0).asText())) == null) {
+                        throw conflict("O produto pai existente precisa ter uma única grade válida para adicionar novas variações.");
+                    }
+                }
+            }
+        }
+        long category = store.category(session, group.categoryName());
+        publications.category(company, group.categoryId(), category);
+        var root = store.productPayload(existing)
+                .put("sku", delivery.sku()).put("nome", group.name()).put("tipo", type);
+        root.put("descricao_completa", descriptionHtml(group.description()) + QUOTE_NOTICES);
+        root.putArray("categorias").add("/api/v1/categoria/" + category + "/");
+        if (grade != null && existing == null) {
+            root.putArray("grades").add("/api/v1/grades/" + grade);
+        }
+        long external = existing == null
+                ? create(company, session, local, null, delivery.sku(), root)
+                : id(existing);
+        publications.link(company, local, null, external, null);
+        if (existing == null) root = store.productPayload(store.read(session, external)).setAll(root);
+
+        var parentImages = new LinkedHashSet<>(group.imageUrls());
+        delivery.variants().forEach(variant -> parentImages.addAll(images(variant.product())));
+        var gallery = publishImages(company, session, local, external, parentImages, existing);
+        if (delivery.simple()) {
+            store.price(session, external, product.group().salePrice());
+            if (!delivery.variants().isEmpty()) {
+                var variant = delivery.variants().getFirst().product();
+                store.stock(session, external, variant.stockQuantity());
+                publications.link(company, local, variant.id(), external, null);
+            }
+        } else {
+            var parentImageIds = new HashMap<String, Long>();
+            for (var variation : delivery.variants()) {
+                for (String url : images(variation.product())) {
+                    parentImageIds.computeIfAbsent(url, key -> store.associationImageId(session, gallery.get(key)));
+                }
+            }
+            for (var variant : delivery.variants()) {
+                publishVariant(company, session, product, external, grade, variant,
+                        existingVariants.get(variant.product().id()), parentImageIds);
+            }
+            var current = delivery.variants().stream().map(variant -> variant.product().id()).toList();
+            for (long obsolete : publications.obsoleteVariants(company, local, current)) {
+                var remote = store.read(session, obsolete);
+                if (Objects.equals(resourceId(remote.path("pai").asText("")), external) && remote.path("ativo").asBoolean()) {
+                    store.put(session, PRODUCTS + "/" + obsolete, store.productPayload(remote).put("ativo", false),
+                            "desativar variação removida do catálogo");
+                }
+            }
+        }
+        store.put(session, PRODUCTS + "/" + external, root.put("ativo", true).put("removido", false), "ativar produto");
+    }
+
+    private void publishVariant(long company, Session session, Product product, long parent, Long grade, Variation item,
+                                JsonNode previous, Map<String, Long> parentImageIds) {
+        long local = product.group().id();
+        var variant = item.product();
+        String name = variant.name() == null ? product.group().name() : variant.name();
+        String description = product.editedDescription() || variant.description() == null
+                ? product.group().description() : variant.description();
+        var imageIds = images(variant).stream().map(parentImageIds::get).distinct().toList();
+        String label = displayOption(variant);
+        var payload = store.productPayload(previous)
+                .put("sku", item.sku()).put("nome", name)
+                .put("tipo", "atributo_opcao").put("pai", uri(parent));
+        if (description == null) payload.putNull("descricao_completa");
+        else payload.put("descricao_completa", descriptionHtml(description));
+        if (previous == null) {
+            if (grade == null) throw conflict("A grade da nova variação não está disponível.");
+            payload.putArray("variacoes").add(store.option(session, grade, label));
+        }
+        String content = mapper.valueToTree(List.of(parent, name, item, imageIds, payload.path("variacoes"),
+                Objects.toString(description, ""))).toString();
+        String fingerprint = UUID.nameUUIDFromBytes(content.getBytes(StandardCharsets.UTF_8)).toString();
+        if (publications.variantCompleted(company, local, variant.id(), fingerprint)) return;
+        publications.completeVariant(company, local, variant.id(), null);
+        long external = previous == null
+                ? create(company, session, local, variant.id(), item.sku(), payload) : id(previous);
+        publications.link(company, local, variant.id(), external, null);
+        if (previous == null) payload = store.productPayload(store.read(session, external)).setAll(payload);
+        store.price(session, external, variant.salePrice());
+        store.stock(session, external, variant.stockQuantity());
+        store.put(session, PRODUCTS + "/" + external, payload.put("ativo", variant.active()).put("removido", false),
+                "atualizar variação");
+        if (!imageIds.isEmpty()) {
+            var options = payload.path("variacoes");
+            if (!options.isArray() || options.isEmpty()) {
+                throw conflict("A variação " + item.sku() + " não possui opção de grade para associar as imagens.");
+            }
+            for (var option : options) {
+                Long optionId = resourceId(option.asText());
+                if (optionId == null) throw conflict("A Loja Integrada devolveu uma opção de grade inválida.");
+                store.associateImages(session, parent, optionId, imageIds);
+            }
+        }
+        publications.completeVariant(company, local, variant.id(), fingerprint);
+    }
+
+    private JsonNode resolve(long company, Session session, long product, Long variant, Long imported,
+                             String sku, String type, Long parent) {
+        var link = publications.link(company, product, variant);
+        Long known = link.externalId() != null ? link.externalId() : imported;
+        JsonNode remote;
+        if (known != null) {
+            remote = store.read(session, known);
+            if (id(remote) != known) throw conflict("A Loja Integrada devolveu um vínculo diferente do esperado.");
+        } else {
+            String lookup = link.pendingSku() == null ? sku : link.pendingSku();
+            remote = store.findSku(session, lookup);
+            if (remote != null && link.pendingSku() == null) throw skuConflict(sku);
+            if (remote == null && !lookup.equalsIgnoreCase(sku)) {
+                throw conflict("Restaure a referência " + lookup + " para reconciliar a tentativa anterior.");
+            }
+            if (remote != null) remote = store.read(session, id(remote));
+        }
+        if (remote != null) {
+            if (!sku.equalsIgnoreCase(remote.path("sku").asText())) {
+                var collision = store.findSku(session, sku);
+                if (collision != null && id(collision) != id(remote)) throw skuConflict(sku);
+            }
+            if (!type.equals(remote.path("tipo").asText())
+                    || (variant != null && parent == null)
+                    || !Objects.equals(parent, resourceId(remote.path("pai").asText("")))
+                    || remote.path("removido").asBoolean()) {
+                throw conflict("O registro externo não corresponde ao tipo ou vínculo esperado para " + sku + ".");
+            }
+            publications.link(company, product, variant, id(remote), null);
+        }
+        return remote;
+    }
+
+    private long create(long company, Session session, long product, Long variant, String sku, ObjectNode payload) {
+        var previous = publications.link(company, product, variant);
+        publications.link(company, product, variant, null, sku);
+        try {
+            long external = id(store.post(session, PRODUCTS, payload.put("ativo", false).put("removido", false),
+                    variant == null ? "criar produto" : "criar variação"));
+            publications.link(company, product, variant, external, null);
+            return external;
+        } catch (ResponseStatusException failure) {
+            // Explicit rejection does not leave a newly attempted creation pending.
+            if (previous.pendingSku() == null && failure.getStatusCode().is4xxClientError()) {
+                publications.link(company, product, variant, null, null);
+            }
+            throw failure;
+        }
+    }
+
+    private Map<String, JsonNode> publishImages(long company, Session session, long product, long external,
+                                            java.util.Collection<String> urls, JsonNode existing) {
+        var gallery = new HashMap<String, JsonNode>();
+        List<JsonNode> remote = null;
+        int nextPosition = publications.imagePosition(company, product, external);
+        for (String url : new LinkedHashSet<>(urls)) {
+            if (remote == null) {
+                remote = store.images(session, external);
+                nextPosition = Math.max(nextPosition, remote.stream().mapToInt(node -> node.path("posicao").asInt(-1))
+                        .max().orElse(-1) + 1);
+                if (!remote.isEmpty()) nextPosition = Math.max(1, nextPosition);
+            }
+            var state = publications.image(company, product, external, url);
+            if (state != null && state.externalId() != null) {
+                var linked = remote.stream().filter(image -> id(image) == state.externalId()).findFirst();
+                if (linked.isPresent()) {
+                    gallery.put(url, linked.get());
+                    continue;
+                }
+            }
+            boolean pending = state != null && state.externalId() == null;
+            int position = pending ? state.position() : nextPosition++;
+            var matching = remote.stream().filter(image -> hasImageUrl(image, url)
+                    || (pending && image.path("posicao").asInt(-1) == position
+                        && (!image.hasNonNull("imagem_url") || url.equals(image.path("imagem_url").asText())))).toList();
+            if (matching.size() > 1) throw conflict("Há mais de uma imagem correspondente na loja.");
+            if (!matching.isEmpty()) {
+                long image = id(matching.getFirst());
+                publications.image(company, product, external, url, position, image);
+                gallery.put(url, matching.getFirst());
+                continue;
+            }
+            JsonNode existingImage = existing == null ? null : existingImage(existing.path("imagens"), url);
+            if (existingImage != null) {
+                gallery.put(url, existingImage);
+                continue;
+            }
+            if (pending && remote.stream().anyMatch(image -> (image.path("posicao").asInt(-1) < 0 || image.path("posicao").asInt(-1) == position))) {
+                throw conflict("Não foi possível confirmar a imagem enviada anteriormente.");
+            }
+            publications.image(company, product, external, url, position, null);
+            var image = store.upload(session, external, url, position);
+            publications.image(company, product, external, url, position, id(image));
+            gallery.put(url, image);
+        }
+        return gallery;
+    }
+
+    private static JsonNode existingImage(JsonNode images, String url) {
+        for (var image : images) {
+            if (hasImageUrl(image, url)) return image;
+        }
+        return null;
+    }
+
+    private static boolean hasImageUrl(JsonNode image, String url) {
+        return List.of("grande", "media", "pequena", "imagem_url").stream()
+                .anyMatch(field -> url.equals(image.path(field).asText()));
+    }
+
+    private Long imported(long company, Product product, Variant variant) {
+        return product.importedId() == null ? null : publications.importedVariant(company, variant.id());
+    }
+
+    private static String displayOption(Variant variant) {
+        var text = new ArrayList<String>();
+        if (variant.primaryColor() != null && !variant.primaryColor().isBlank()) text.add(colorLabel(variant.primaryColor()));
+        if (variant.secondaryColor() != null && !variant.secondaryColor().isBlank()) text.add(colorLabel(variant.secondaryColor()));
+        String color = String.join("/", text);
+        if (variant.size() != null && !variant.size().isBlank()) {
+            return color.isEmpty() ? variant.size().strip() : color + " - " + variant.size().strip();
+        }
+        return color.isEmpty() ? "Sem cor" : color;
+    }
+
+    private static String colorLabel(String color) {
+        String value = color.strip().toLowerCase(Locale.ROOT);
+        return value.substring(0, 1).toUpperCase(Locale.ROOT) + value.substring(1);
+    }
+
+    private static String descriptionHtml(String description) {
+        if (description == null || description.isEmpty()) return "";
+        return "<p>" + HtmlUtils.htmlEscape(description, StandardCharsets.UTF_8.name())
+                .replace("\r\n", "\n").replace("\n", "<br>") + "</p>";
+    }
+
+    private static List<String> images(Variant variant) {
+        if (variant.imageUrls() != null && !variant.imageUrls().isEmpty()) return variant.imageUrls();
+        return variant.imageUrl() == null ? List.of() : List.of(variant.imageUrl());
+    }
+
+    private static void validateImages(List<String> images) {
+        if (images == null) return;
+        for (String image : images) {
+            try {
+                var url = URI.create(image);
+                if ("https".equalsIgnoreCase(url.getScheme()) && url.getHost() != null && url.getUserInfo() == null) continue;
+            } catch (IllegalArgumentException ignored) {
+                // Return the same validation response for malformed and unsupported URLs.
+            }
+            throw badRequest("Revise as imagens do produto. Informe URLs HTTPS válidas.");
+        }
+    }
+
+    private static ResponseStatusException skuConflict(String sku) {
+        return conflict("A referência " + sku + " já pertence a outro registro na Loja Integrada.");
+    }
+
+    private static ResponseStatusException badRequest(String reason) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, reason);
+    }
+}

@@ -4,6 +4,7 @@ import br.com.rafael.brindesmanager.dto.request.CreateProductRequest;
 import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.exception.ProductReferenceConflictException;
+import br.com.rafael.brindesmanager.repository.CatalogQueryRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -26,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -126,12 +128,15 @@ public class ProductEditorService {
         }
         jdbc.update("""
                 update catalog_company_products
-                set supplier_id = ?, display_reference = ?, display_name = ?, display_description = ?, category_id = ?,
+                set supplier_id = ?, display_reference = ?, display_name = ?,
+                    display_description = case when ? then null when ? then ? else display_description end, category_id = ?,
                     category_overridden = case when category_id is distinct from ? then true else category_overridden end,
                     sale_price = ?, margin_percent = case when sale_price is distinct from ? then null else margin_percent end,
                     image_urls = cast(? as jsonb), updated_at = now()
                 where company_id = ? and product_id = ?
-                """, supplier, manual ? null : reference, manual ? null : name, manual ? null : request.description(),
+                """, supplier, manual ? null : reference, manual ? null : name, manual,
+                !Objects.equals(Objects.toString(current.description(), ""), Objects.toString(request.description(), "")),
+                Objects.toString(request.description(), ""),
                 manual ? null : categoryId, manual ? null : categoryId, request.salePrice(), request.salePrice(), gallery, company, id);
 
         Map<Long, Option> byId = existing.stream()
@@ -260,7 +265,8 @@ public class ProductEditorService {
         return jdbc.query("""
                 select p.id, p.source, coalesce(cp.display_reference, p.reference) as reference,
                        coalesce(cp.display_name, p.name, p.reference) as name,
-                       case when cp.display_name is null then p.description else cp.display_description end as description,
+                       """ + CatalogQueryRepository.PRODUCT_DESCRIPTION + """
+                       as description,
                        coalesce(cp.category_id, p.category_id) as category_id, cp.supplier_id, cp.sale_price, cp.image_urls, cp.updated_at
                 from catalog_company_products cp join catalog_products p on p.id = cp.product_id
                 where cp.company_id = ? and p.id = ? and p.active

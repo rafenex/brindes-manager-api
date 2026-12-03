@@ -2,25 +2,38 @@ package br.com.rafael.brindesmanager.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @Component
 public class LojaIntegradaClient {
     public enum Outcome { CONNECTED, REJECTED, RATE_LIMITED, UNAVAILABLE, INVALID_RESPONSE }
+
+    private static final Logger log = LoggerFactory.getLogger(LojaIntegradaClient.class);
+    private static final Pattern CREDENTIAL_FIELD = Pattern.compile(
+            "(?i)([\"']?\\b(?:authorization|personal[-_ ]?token|access[-_ ]?token|token|"
+            + "chave[-_ ]?(?:api|aplicacao)|aplicacao|api[-_ ]?key|password|senha)\\b[\"']?\\s*[:=]\\s*)"
+            + "(\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|(?:(?:basic|bearer)\\s+)?[^\\s,;&}]+)");
 
     private static final URI BASE = URI.create("https://api.awsli.com.br");
     private static final URI PRODUCTS = URI.create("https://api.awsli.com.br/v1/produto");
@@ -331,6 +344,56 @@ public class LojaIntegradaClient {
                 .GET().build();
         var response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
         return new Response(response.statusCode(), response.body());
+    }
+
+    JsonNode publicationRequest(String token, String method, String path, JsonNode payload, String operation) {
+        if (!transportAllowed()) {
+            throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Transporte da Loja Integrada indisponível.");
+        }
+        try {
+            var request = HttpRequest.newBuilder(BASE.resolve(path)).timeout(Duration.ofSeconds(30))
+                    .header("Authorization", "Basic " + token).header("Accept", "application/json");
+            if (payload == null) {
+                request.method(method, HttpRequest.BodyPublishers.noBody());
+            } else {
+                request.header("Content-Type", "application/json")
+                        .method(method, HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(payload)));
+            }
+            var response = http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+            int status = response.statusCode();
+            if (status >= 200 && status < 300) {
+                if (response.body().length == 0) return mapper.createObjectNode();
+                var body = mapper.readTree(response.body());
+                if (body != null && body.isObject()) return body;
+            } else {
+                log.warn("Loja Integrada rejeitou a operação '{}': HTTP {}, corpo={}",
+                        operation, status, publicationErrorBody(response.body(), token));
+            }
+            throw switch (status) {
+                case 401, 403 -> new ResponseStatusException(HttpStatus.CONFLICT, "A Loja Integrada recusou a credencial.");
+                case 429 -> new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Limite de requisições da Loja Integrada atingido.");
+                case 400, 409, 422 -> new ResponseStatusException(HttpStatus.CONFLICT, "A Loja Integrada rejeitou a operação de " + operation + ".");
+                default -> new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Falha da Loja Integrada ao " + operation + ".");
+            };
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Comunicação interrompida ao " + operation + ".");
+        } catch (IOException | IllegalArgumentException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Resposta indisponível ao " + operation + ".");
+        }
+    }
+
+    private String publicationErrorBody(byte[] bytes, String token) throws IOException {
+        if (bytes == null || bytes.length == 0) return "(vazio)";
+        String body = new String(bytes, StandardCharsets.UTF_8);
+        if (!token.isEmpty()) {
+            String quotedToken = mapper.writeValueAsString(token);
+            body = body.replace(quotedToken.substring(1, quotedToken.length() - 1), "[oculto]")
+                    .replace(URLEncoder.encode(token, StandardCharsets.UTF_8), "[oculto]")
+                    .replace(token, "[oculto]");
+        }
+        return CREDENTIAL_FIELD.matcher(body).replaceAll("$1\"[oculto]\"")
+                .replace("\r", "\\r").replace("\n", "\\n");
     }
 
     private static boolean transportAllowed() {

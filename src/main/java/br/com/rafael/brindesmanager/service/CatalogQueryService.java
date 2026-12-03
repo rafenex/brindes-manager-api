@@ -3,6 +3,7 @@ package br.com.rafael.brindesmanager.service;
 import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.repository.CatalogQueryRepository;
 import br.com.rafael.brindesmanager.repository.CatalogQueryRepository.Variant;
+import br.com.rafael.brindesmanager.repository.LojaPublicationRepository;
 import br.com.rafael.brindesmanager.repository.XbzCatalogSyncRepository.Summary;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -20,7 +21,8 @@ import java.util.Locale;
 public class CatalogQueryService {
     public record Item(Long id, String source, String reference, String name, String description,
                        Boolean active, Long categoryId, String categoryName,
-                       BigDecimal marginPercent, List<String> imageUrls, List<Variant> variants) {}
+                       BigDecimal marginPercent, List<String> imageUrls, List<Variant> variants,
+                       String publicationStatus, String publicationError, boolean canWithdraw, String publicationBlockReason) {}
 
     public record Page(List<Item> items, int page, int size, long totalItems, Summary lastSync) {}
 
@@ -29,6 +31,7 @@ public class CatalogQueryService {
     public static final String LOJA_INTEGRADA = "LOJA_INTEGRADA";
 
     private final CatalogQueryRepository catalog;
+    private final LojaPublicationRepository publications;
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page read(long company, int page, int size, String query, String source) {
@@ -64,10 +67,16 @@ public class CatalogQueryService {
         for (var result : matchingVariants) {
             variants.computeIfAbsent(result.productId(), ignored -> new ArrayList<>()).add(result.variant());
         }
-        var items = groups.stream().map(group -> new Item(group.id(), group.source(), group.reference(),
-                group.name(), group.description(), group.active(), group.categoryId(), group.categoryName(),
-                group.marginPercent(), group.imageUrls(),
-                variants.getOrDefault(group.id(), List.of()))).toList();
+        var states = publications.statuses(company, groups.stream().map(CatalogQueryRepository.Group::id).toList());
+        var items = groups.stream().map(group -> {
+            var state = states.get(group.id());
+            var productVariants = variants.getOrDefault(group.id(), List.of());
+            return new Item(group.id(), group.source(), group.reference(), group.name(), group.description(),
+                    group.active(), group.categoryId(), group.categoryName(), group.marginPercent(), group.imageUrls(),
+                    productVariants, state == null ? "NOT_PUBLISHED" : state.state(),
+                    state == null ? null : state.error(), state != null && state.canWithdraw(),
+                    LojaIntegradaPublicationService.publicationBlockReason(group, productVariants));
+        }).toList();
         return new Page(items, page, size, groupPage.total(), groupPage.lastSync());
     }
 

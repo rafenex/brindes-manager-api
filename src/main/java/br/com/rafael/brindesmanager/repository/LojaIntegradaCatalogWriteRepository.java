@@ -59,7 +59,7 @@ public class LojaIntegradaCatalogWriteRepository {
                 invalid++;
                 continue;
             }
-            if (externalProductExists(company, product.id())) {
+            if (externalProductExists(company, product.id(), product.sku())) {
                 existing++;
                 continue;
             }
@@ -204,11 +204,14 @@ public class LojaIntegradaCatalogWriteRepository {
                 """, company, variantId, sourcePrice, simple, json(images));
     }
 
-    private boolean externalProductExists(long company, long externalId) {
+    private boolean externalProductExists(long company, long externalId, String sku) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists (select 1 from catalog_products
-                               where owner_company_id = ? and source = 'LOJA_INTEGRADA' and loja_integrada_id = ?)
-                """, Boolean.class, company, externalId));
+                               where owner_company_id = ? and source = 'LOJA_INTEGRADA' and loja_integrada_id = ?
+                               union all
+                               select 1 from loja_publications where company_id = ?
+                                 and (external_id = ? or lower(pending_sku) = lower(?)))
+                """, Boolean.class, company, externalId, company, externalId, sku));
     }
 
     private boolean referenceExists(long company, String reference) {

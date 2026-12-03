@@ -74,7 +74,7 @@ class ProductEditorIntegrationTest extends CatalogIntegrationSupport {
         var other = tenant();
         simulator.body = """
                 [
-                  {"CodigoXbz":"E1","CodigoAmigavel":"EDITOR","CodigoComposto":"ED-A","Nome":"Copo","WebTipo":"Copos",
+                  {"CodigoXbz":"E1","CodigoAmigavel":"EDITOR","CodigoComposto":"ED-A","Nome":"Copo","WebTipo":"Copos","Descricao":"Descrição do fornecedor",
                    "ImageLink":"https://example.test/origem.png","CorWebPrincipal":"Azul","PrecoVenda":20,"QuantidadeDisponivel":2},
                   {"CodigoXbz":"E2","CodigoAmigavel":"EDITOR","CodigoComposto":"ED-B","Nome":"Copo","WebTipo":"Copos",
                    "PrecoVenda":25,"QuantidadeDisponivel":8}
@@ -83,10 +83,12 @@ class ProductEditorIntegrationTest extends CatalogIntegrationSupport {
         assertThat(sync(owner).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(sync(other).getStatusCode()).isEqualTo(HttpStatus.OK);
         var initial = item(owner.user().token(), "EDITOR");
+        assertThat(initial.path("description").asText()).isEqualTo("Descrição do fornecedor");
         String path = EDITOR + "/" + initial.path("id").asLong();
         long first = initial.path("variants").get(0).path("id").asLong();
         long removed = initial.path("variants").get(1).path("id").asLong();
         var request = editorRequest("EDITOR", "Copo personalizado");
+        request.put("description", "Descrição editada manualmente");
         request.put("sourcePrice", 1);
         request.put("revision", call(owner.user().token(), HttpMethod.GET, path, null).getBody().path("revision").asText());
         request.put("imageUrls", List.of());
@@ -95,12 +97,14 @@ class ProductEditorIntegrationTest extends CatalogIntegrationSupport {
         assertThat(call(owner.user().token(), HttpMethod.PUT, path, request).getStatusCode()).isEqualTo(HttpStatus.OK);
 
         simulator.body = simulator.body.replace("20,\"QuantidadeDisponivel\":2", "36,\"QuantidadeDisponivel\":13")
+                .replace("Descrição do fornecedor", "Descrição nova do fornecedor")
                 .replace("origem.png", "nova.png");
         assertThat(sync(owner).getStatusCode()).isEqualTo(HttpStatus.OK);
         var edited = item(owner.user().token(), "EDITOR");
         assertThat(edited.path("categoryId").isNull()).isTrue();
         assertThat(edited.path("imageUrls")).isEmpty();
         assertThat(edited.path("name").asText()).isEqualTo("Copo personalizado");
+        assertThat(edited.path("description").asText()).isEqualTo("Descrição editada manualmente");
         assertThat(edited.path("variants")).hasSize(1);
         JsonNode variant = edited.path("variants").get(0);
         assertThat(variant.path("reference").asText()).isEqualTo("EDITADO");
@@ -111,6 +115,7 @@ class ProductEditorIntegrationTest extends CatalogIntegrationSupport {
         assertThat(variant.path("sourcePrice").asInt()).isEqualTo(36);
         assertThat(variant.path("salePrice").asInt()).isEqualTo(45);
         var editor = call(owner.user().token(), HttpMethod.GET, path, null).getBody();
+        assertThat(editor.path("description").asText()).isEqualTo("Descrição editada manualmente");
         assertThat(editor.path("sourcePrice").asInt()).isEqualTo(36);
         assertThat(editor.path("marginPercent").decimalValue()).isEqualByComparingTo("20");
         assertThat(item(owner.user().token(), "EDITOR&orderSelection=true").path("variants")).hasSize(1);
