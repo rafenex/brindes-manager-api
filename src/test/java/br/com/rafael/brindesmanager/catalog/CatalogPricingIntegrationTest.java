@@ -28,30 +28,30 @@ class CatalogPricingIntegrationTest extends CatalogIntegrationSupport {
         JsonNode item = catalog(token, "?q=PRICING").path("items").get(0);
         String route = "/api/catalog/" + item.path("id").asLong() + "/pricing";
         JsonNode current = call(token, HttpMethod.GET, route, null).getBody();
-        assertThat(current.path("marginPercent").isNull()).isTrue();
+        assertThat(current.path("markupPercent").isNull()).isTrue();
         String version = current.path("version").asText();
-        var input = Map.of("version", version, "marginPercent", 20);
+        var input = Map.of("version", version, "markupPercent", 20);
         JsonNode preview = call(token, HttpMethod.POST, route, input).getBody();
-        assertPrice(preview, "PR-1", "100");
-        assertPrice(preview, "PR-2", "100");
-        assertPrice(preview, "PR-3", "100");
-        assertThat(call(token, HttpMethod.GET, route, null).getBody().path("marginPercent").isNull()).isTrue();
+        assertPrice(preview, "PR-1", "96");
+        assertPrice(preview, "PR-2", "96");
+        assertPrice(preview, "PR-3", "96");
+        assertThat(call(token, HttpMethod.GET, route, null).getBody().path("markupPercent").isNull()).isTrue();
 
         var saved = call(token, HttpMethod.PUT, route, input);
         assertThat(saved.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(call(token, HttpMethod.PUT, route, input).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         JsonNode existing = call(token, HttpMethod.GET, route, null).getBody();
-        assertThat(existing.path("marginPercent").decimalValue()).isEqualByComparingTo("20");
+        assertThat(existing.path("markupPercent").decimalValue()).isEqualByComparingTo("20");
         var edit = Map.of("version", existing.path("version").asText(), "variantId",
                 variant(existing, "PR-1").path("id").asLong(), "salePrice", 125);
         var edited = call(token, HttpMethod.PUT, route, edit);
         assertThat(edited.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(edited.getBody().path("marginPercent").decimalValue()).isEqualByComparingTo("36");
+        assertThat(edited.getBody().path("markupPercent").decimalValue()).isEqualByComparingTo("56.25");
         assertPrice(edited.getBody(), "PR-1", "125");
         assertPrice(edited.getBody(), "PR-2", "125");
         assertThat(call(token, HttpMethod.POST, route, Map.of("version", edited.getBody().path("version").asText(),
-                "marginPercent", 100)).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(call(second.user().token(), HttpMethod.GET, route, null).getBody().path("marginPercent").isNull())
+                "markupPercent", 150)).getBody().path("variants").get(0).path("salePrice").decimalValue()).isEqualByComparingTo("200");
+        assertThat(call(second.user().token(), HttpMethod.GET, route, null).getBody().path("markupPercent").isNull())
                 .isTrue();
         var outsider = register();
         assertThat(call(outsider.token(), HttpMethod.GET, route, null).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
@@ -69,14 +69,14 @@ class CatalogPricingIntegrationTest extends CatalogIntegrationSupport {
                  {"CodigoAmigavel":"PRICING","CodigoXbz":"PR-4","CodigoComposto":"PR-4","PrecoVenda":16}]
                 """;
         assertThat(sync(first).getStatusCode()).isEqualTo(HttpStatus.OK);
-        var stale = Map.of("version", edited.getBody().path("version").asText(), "marginPercent", 20);
+        var stale = Map.of("version", edited.getBody().path("version").asText(), "markupPercent", 20);
         assertThat(call(token, HttpMethod.PUT, route, stale).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
         JsonNode refreshed = call(token, HttpMethod.GET, route, null).getBody();
         assertPrice(refreshed, "PR-1", "156.25");
         assertPrice(refreshed, "PR-2", "156.25");
         assertPrice(refreshed, "PR-3", "156.25");
         assertPrice(refreshed, "PR-4", "156.25");
-        assertThat(call(second.user().token(), HttpMethod.GET, route, null).getBody().path("marginPercent").isNull())
+        assertThat(call(second.user().token(), HttpMethod.GET, route, null).getBody().path("markupPercent").isNull())
                 .isTrue();
     }
 

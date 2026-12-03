@@ -56,7 +56,7 @@ class XbzCatalogSchedulerIntegrationTest extends XbzCatalogTestFixtures {
 
         assertThat(sync(eligible).getStatusCode()).isEqualTo(HttpStatus.OK);
         jdbc.update("""
-                update catalog_company_products cp set margin_percent = 20
+                update catalog_company_products cp set markup_percent = 20
                 from catalog_products p where cp.product_id = p.id
                 and cp.company_id = ? and p.reference = 'CANECA'
                 """, eligible.company());
@@ -73,11 +73,11 @@ class XbzCatalogSchedulerIntegrationTest extends XbzCatalogTestFixtures {
         assertThat(query(eligible, "?q=Caneca atualizada").getBody()).contains("Caneca atualizada");
         assertThat(commercial(eligible, "001", "source_price")).isEqualByComparingTo("80");
         assertThat(commercial(eligible, "001", "source_stock")).isEqualByComparingTo("7");
-        assertThat(commercial(eligible, "001", "sale_price")).isEqualByComparingTo("100");
-        assertThat(commercial(eligible, "018-NOVA", "sale_price")).isEqualByComparingTo("100");
+        assertThat(commercial(eligible, "001", "sale_price")).isEqualByComparingTo("96");
+        assertThat(commercial(eligible, "018-NOVA", "sale_price")).isEqualByComparingTo("96");
         assertThat(commercial(eligible, "018-PRODUTO", "sale_price")).isNull();
         assertThat(jdbc.queryForObject("""
-                select cp.margin_percent from catalog_company_products cp join catalog_products p on p.id = cp.product_id
+                select cp.markup_percent from catalog_company_products cp join catalog_products p on p.id = cp.product_id
                 where cp.company_id = ? and p.reference = 'CANECA'
                 """, BigDecimal.class, eligible.company())).isEqualByComparingTo("20");
         assertThat(output.getAll()).contains("outcome=success company_id=" + eligible.company());

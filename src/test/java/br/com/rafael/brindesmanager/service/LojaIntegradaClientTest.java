@@ -26,6 +26,13 @@ import static org.mockito.Mockito.when;
 
 @ExtendWith(OutputCaptureExtension.class)
 class LojaIntegradaClientTest {
+    @Test
+    void readsRetryAfterInSecondsOrHttpDate() {
+        var now = java.time.Instant.parse("2026-12-03T15:00:00Z");
+        assertThat(LojaRequestGate.retrySeconds("23", now)).isEqualTo(23);
+        assertThat(LojaRequestGate.retrySeconds("Thu, 3 Dec 2026 15:00:22 GMT", now)).isEqualTo(23);
+        assertThat(LojaRequestGate.retrySeconds(null, now)).isEqualTo(60);
+    }
     @ParameterizedTest
     @CsvSource({"400", "409", "422"})
     void logsOriginalPublicationErrorWithoutCredentials(int status, CapturedOutput output) throws Exception {

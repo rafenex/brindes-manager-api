@@ -11,6 +11,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
@@ -30,12 +31,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.when;
 
+@TestPropertySource(properties = "app.loja.batch.enabled=false")
 class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
     private static final String SETTINGS = "/api/integrations/loja-integrada";
     private static final String IMAGE = "https://example.test/catalog-image.png";
 
     @MockitoBean private LojaIntegradaClient client;
     @Autowired private ObjectMapper json;
+    @Autowired private LojaBatchService batches;
     private final List<Long> settingsCompanies = new ArrayList<>();
     private Store store;
 
@@ -49,7 +52,143 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
 
     @AfterEach
     void clearSettings() {
+        settingsCompanies.forEach(company -> jdbc.update("delete from loja_batch_jobs where company_id = ?", company));
         settingsCompanies.forEach(company -> jdbc.update("delete from loja_integrada_settings where company_id = ?", company));
+    }
+
+    @Test
+    void detectsAmbiguousOptionsBeforeAnyExternalRequest() {
+        var owner = fixture();
+        configure(owner, "test-token-options");
+        long product = grouped(owner);
+        jdbc.update("""
+                update catalog_company_variants cv set color='Azul'
+                from catalog_variants v where cv.company_id=? and cv.variant_id=v.id and v.product_id=?
+                """, owner.company(), product);
+        var preview = batches.preview(owner.company(), List.of(product), null);
+        assertThat(preview.eligible()).isZero();
+        assertThat(preview.issues().getFirst().reason()).contains("nome comercial", "GROUP-A", "GROUP-B");
+        assertThat(publish(owner, product).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(store.tokens).isEmpty();
+
+        jdbc.update("""
+                update catalog_company_variants cv set commercial_name='Azul petróleo'
+                where company_id=? and display_reference='GROUP-B'
+                """, owner.company());
+        assertThat(batches.preview(owner.company(), List.of(product), null).eligible()).isEqualTo(1);
+        assertThat(publish(owner, product).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(store.productCreations).anySatisfy(child -> {
+            assertThat(child.path("sku").asText()).isEqualTo("GROUP-B");
+            assertThat(child.path("nome").asText()).isEqualTo("Azul petróleo");
+        });
+    }
+
+    @Test
+    void usesCatalogFiltersAndPricesOnlyProductsWithoutPrice() {
+        var owner = fixture();
+        configure(owner, "test-token-batch-price");
+        long unpriced = simple(owner);
+        long priced = grouped(owner);
+        jdbc.update("update catalog_company_products set sale_price=null where company_id=? and product_id=?",
+                owner.company(), unpriced);
+        jdbc.update("""
+                update catalog_company_variants cv set source_price=10 from catalog_variants v
+                where cv.variant_id=v.id and cv.company_id=? and v.product_id=?
+                """, owner.company(), unpriced);
+        var selected = call(owner.token(), HttpMethod.GET, "/api/catalog/batch/selection?priced=false", null);
+        assertThat(selected.getBody()).extracting(JsonNode::asLong).containsExactly(unpriced);
+        var initial = call(owner.token(), HttpMethod.POST, "/api/catalog/batch/preview", Map.of("ids", List.of(unpriced, priced)));
+        assertThat(initial.getBody().path("unpriced").asInt()).isEqualTo(1);
+        assertThat(call(owner.token(), HttpMethod.POST, "/api/catalog/batch/jobs", Map.of("ids", List.of(unpriced, priced)))
+                .getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        var preview = call(owner.token(), HttpMethod.POST, "/api/catalog/batch/preview",
+                Map.of("ids", List.of(unpriced, priced), "markupPercent", 150));
+        assertThat(preview.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(preview.getBody().path("eligible").asInt()).isEqualTo(2);
+        assertThat(preview.getBody().path("alreadyPublished").asInt()).isZero();
+        assertThat(preview.getBody().path("prices")).anySatisfy(item ->
+                assertThat(item.path("salePrice").decimalValue()).isEqualByComparingTo("25.00"));
+        assertThat(jdbc.queryForObject("select sale_price from catalog_company_products where company_id=? and product_id=?",
+                BigDecimal.class, owner.company(), unpriced)).isNull();
+        var result = call(owner.token(), HttpMethod.POST, "/api/catalog/batch/jobs",
+                Map.of("ids", List.of(unpriced, priced), "markupPercent", 150));
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(result.getBody().path("pending").asInt()).isEqualTo(2);
+        assertThat(result.getBody().path("skipped").asInt()).isZero();
+        assertThat(result.getBody().path("failed").asInt()).isZero();
+        assertThat(jdbc.queryForObject("select sale_price from catalog_company_products where company_id=? and product_id=?",
+                BigDecimal.class, owner.company(), unpriced)).isEqualByComparingTo("25.00");
+        assertThat(jdbc.queryForObject("select sale_price from catalog_company_products where company_id=? and product_id=?",
+                BigDecimal.class, owner.company(), priced)).isEqualByComparingTo("24.50");
+        assertThat(store.tokens).isEmpty();
+    }
+
+    @Test
+    void persistsBatchProgressAndRetriesOnlyFailures() {
+        var owner = fixture();
+        var other = fixture();
+        configure(owner, "test-token-batch");
+        long simple = simple(owner);
+        long grouped = grouped(owner);
+        String jobs = "/api/catalog/batch/jobs";
+        var selection = Map.of("ids", List.of(simple, grouped));
+        assertThat(call(owner.token(), HttpMethod.POST, "/api/catalog/batch/preview", selection)
+                .getBody().path("eligible").asInt()).isEqualTo(2);
+        var start = call(owner.token(), HttpMethod.POST, jobs, selection);
+        assertThat(start.getStatusCode()).isEqualTo(HttpStatus.OK);
+        long id = start.getBody().path("id").asLong();
+        assertThat(call(owner.token(), HttpMethod.GET, jobs, null).getBody()).extracting(row -> row.path("id").asLong()).contains(id);
+        assertThat(call(other.token(), HttpMethod.GET, jobs, null).getBody()).isEmpty();
+        assertThat(store.tokens).isEmpty();
+        assertThat(call(other.token(), HttpMethod.GET, jobs + "/" + id, null).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(call(asRegularUser(owner.user()), HttpMethod.GET, jobs + "/" + id, null, String.class)
+                .getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+        batches.control(owner.company(), id, "pause");
+        batches.processNext();
+        assertThat(store.tokens).isEmpty();
+        batches.control(owner.company(), id, "resume");
+
+        store.limitSeconds = 17;
+        batches.processNext();
+        assertThat(batches.progress(owner.company(), id).pending()).isEqualTo(2);
+        assertThat(jdbc.queryForObject("""
+                select next_attempt > now()+interval '10 seconds' from loja_batch_items where job_id=? and product_id=?
+                """, Boolean.class, id, simple)).isTrue();
+        jdbc.update("""
+                update loja_batch_items set state='RUNNING',lease_until=now()-interval '1 second'
+                where job_id=? and product_id=?
+                """, id, simple);
+        batches.processNext();
+        assertThat(batches.progress(owner.company(), id).published()).isEqualTo(1);
+        store.cutAfter = "GROUP-A";
+        batches.processNext();
+        assertThat(batches.progress(owner.company(), id).failed()).isEqualTo(1);
+        batches.control(owner.company(), id, "retry");
+        batches.processNext();
+        var finished = batches.progress(owner.company(), id);
+        assertThat(finished.state()).isEqualTo("DONE");
+        assertThat(finished.published()).isEqualTo(2);
+        assertThat(store.productCreations).hasSize(4);
+        assertThat(batches.preview(owner.company(), List.of(simple, grouped), null).alreadyPublished()).isEqualTo(2);
+    }
+
+    @Test
+    void skipsIneligibleProductsAndCancelsTheRemainingSelection() {
+        var owner = fixture();
+        configure(owner, "test-token-batch-cancel");
+        long eligible = simple(owner);
+        long unpriced = grouped(owner);
+        jdbc.update("update catalog_company_products set sale_price=null where company_id=? and product_id=?",
+                owner.company(), unpriced);
+        var job = batches.start(owner.company(), List.of(eligible, unpriced), null);
+        assertThat(job.pending()).isEqualTo(1);
+        assertThat(job.skipped()).isEqualTo(1);
+        assertThat(job.issues()).hasSize(1);
+        var canceled = batches.control(owner.company(), job.id(), "cancel");
+        assertThat(canceled.pending()).isZero();
+        assertThat(canceled.canceled()).isEqualTo(1);
+        batches.processNext();
+        assertThat(store.tokens).isEmpty();
     }
 
     @Test
@@ -363,9 +502,12 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
 
     private long grouped(Fixture owner, String reference, String firstReference, String secondReference) {
         long supplier = manualSupplier(owner.token());
+        var categories = jdbc.queryForList("select id from categories where company_id=? and name='Canecas'",
+                Long.class, owner.company());
         var response = call(owner.token(), HttpMethod.POST, "/api/products/editor", Map.of(
                 "reference", reference, "name", "Produto com variações", "description", "Descrição",
-                "supplierId", supplier, "newCategoryName", "Canecas", "salePrice", 24.50,
+                "supplierId", supplier, categories.isEmpty() ? "newCategoryName" : "categoryId",
+                categories.isEmpty() ? "Canecas" : categories.getFirst(), "salePrice", 24.50,
                 "imageUrls", List.of(IMAGE),
                 "variants", List.of(Map.of("reference", firstReference, "color", "Azul", "stock", 3, "imageUrls", List.of(IMAGE)),
                         Map.of("reference", secondReference, "color", "Branco", "imageUrls", List.of()))));
@@ -406,9 +548,15 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         private volatile CountDownLatch blockCategoryRead;
         private volatile CountDownLatch continueCategoryRead;
         private boolean rateLimited;
+        private int limitSeconds;
 
         JsonNode exchange(String token, String method, String request, JsonNode payload) {
             tokens.add(token);
+            if (limitSeconds > 0) {
+                int seconds = limitSeconds;
+                limitSeconds = 0;
+                throw new LojaRequestGate.Limited(seconds);
+            }
             if (rateLimited) {
                 rateLimited = false;
                 throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Limite simulado atingido.");

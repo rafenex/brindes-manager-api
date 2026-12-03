@@ -41,10 +41,10 @@ public class XbzCatalogQueryController {
 
     public record CompatibleItem(Long id, String source, String reference, String codigoAmigavel, String name,
                                  String description, String categoryName, Boolean active,
-                                 java.math.BigDecimal marginPercent, List<CompatibleVariant> variants) {
+                                 java.math.BigDecimal markupPercent, List<CompatibleVariant> variants) {
         CompatibleItem(CatalogQueryService.Item item) {
             this(item.id(), item.source(), item.reference(), item.reference(), item.name(), item.description(),
-                    item.categoryName(), item.active(), item.marginPercent(),
+                    item.categoryName(), item.active(), item.markupPercent(),
                     item.variants().stream().map(CompatibleVariant::new).toList());
         }
     }

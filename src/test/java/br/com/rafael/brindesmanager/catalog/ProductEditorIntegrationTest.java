@@ -33,7 +33,7 @@ class ProductEditorIntegrationTest extends CatalogIntegrationSupport {
         assertThat(simple.path("variants")).isEmpty();
         assertThat(simple.path("simpleVariant").path("stock").asLong()).isEqualTo(12);
         assertThat(simple.path("sourcePrice").decimalValue()).isEqualByComparingTo("30");
-        assertThat(simple.path("marginPercent").decimalValue()).isEqualByComparingTo("33.3333");
+        assertThat(simple.path("markupPercent").decimalValue()).isEqualByComparingTo("50");
         assertThat(simple.path("imageUrls").get(0).asText()).isEqualTo(MAIN);
         assertThat(call(foreign.token(), HttpMethod.GET, path, null).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
 
@@ -64,7 +64,7 @@ class ProductEditorIntegrationTest extends CatalogIntegrationSupport {
         var cleared = call(owner.token(), HttpMethod.PUT, path, request);
         assertThat(cleared.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(cleared.getBody().path("sourcePrice").isNull()).isTrue();
-        assertThat(cleared.getBody().path("marginPercent").isNull()).isTrue();
+        assertThat(cleared.getBody().path("markupPercent").isNull()).isTrue();
         assertThat(cleared.getBody().path("salePrice").asInt()).isEqualTo(45);
     }
 
@@ -93,7 +93,7 @@ class ProductEditorIntegrationTest extends CatalogIntegrationSupport {
         request.put("revision", call(owner.user().token(), HttpMethod.GET, path, null).getBody().path("revision").asText());
         request.put("imageUrls", List.of());
         request.put("variants", List.of(Map.of("id", first, "reference", "EDITADO", "color", "Verde",
-                "size", "Único", "stock", 99, "imageUrls", List.of())));
+                "size", "Único", "stock", 99, "imageUrls", List.of(), "commercialName", "Verde floresta")));
         assertThat(call(owner.user().token(), HttpMethod.PUT, path, request).getStatusCode()).isEqualTo(HttpStatus.OK);
 
         simulator.body = simulator.body.replace("20,\"QuantidadeDisponivel\":2", "36,\"QuantidadeDisponivel\":13")
@@ -112,12 +112,13 @@ class ProductEditorIntegrationTest extends CatalogIntegrationSupport {
         assertThat(variant.path("size").asText()).isEqualTo("Único");
         assertThat(variant.path("imageUrl").isNull()).isTrue();
         assertThat(variant.path("stockQuantity").asInt()).isEqualTo(13);
+        assertThat(variant.path("commercialName").asText()).isEqualTo("Verde floresta");
         assertThat(variant.path("sourcePrice").asInt()).isEqualTo(36);
         assertThat(variant.path("salePrice").asInt()).isEqualTo(45);
         var editor = call(owner.user().token(), HttpMethod.GET, path, null).getBody();
         assertThat(editor.path("description").asText()).isEqualTo("Descrição editada manualmente");
         assertThat(editor.path("sourcePrice").asInt()).isEqualTo(36);
-        assertThat(editor.path("marginPercent").decimalValue()).isEqualByComparingTo("20");
+        assertThat(editor.path("markupPercent").decimalValue()).isEqualByComparingTo("25");
         assertThat(item(owner.user().token(), "EDITOR&orderSelection=true").path("variants")).hasSize(1);
         assertThat(jdbc.queryForObject("select hidden from catalog_company_variants where company_id = ? and variant_id = ?",
                 Boolean.class, owner.company(), removed)).isTrue();

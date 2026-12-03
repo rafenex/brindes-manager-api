@@ -47,13 +47,13 @@ public class ProductEditorService {
 
     public record VariantRequest(Long id, @Size(max = 150) String reference, @Size(max = 100) String color,
                                  @Size(max = 100) String size, @PositiveOrZero Long stock,
-                                 @NotNull @Size(max = 30) List<String> imageUrls) {}
+                                 @NotNull @Size(max = 30) List<String> imageUrls, @Size(max = 100) String commercialName) {}
 
     public record Variant(long id, String reference, String color, String size, Long stock, BigDecimal sourcePrice,
-                          boolean integrated, List<String> imageUrls) {}
+                          boolean integrated, List<String> imageUrls, String commercialName) {}
 
     public record Product(long id, String source, String reference, String name, String description, Long categoryId, Long supplierId,
-                          BigDecimal salePrice, BigDecimal sourcePrice, BigDecimal marginPercent,
+                          BigDecimal salePrice, BigDecimal sourcePrice, BigDecimal markupPercent,
                           List<String> imageUrls, Variant simpleVariant, List<Variant> variants,
                           String revision) {}
 
@@ -131,7 +131,7 @@ public class ProductEditorService {
                 set supplier_id = ?, display_reference = ?, display_name = ?,
                     display_description = case when ? then null when ? then ? else display_description end, category_id = ?,
                     category_overridden = case when category_id is distinct from ? then true else category_overridden end,
-                    sale_price = ?, margin_percent = case when sale_price is distinct from ? then null else margin_percent end,
+                    sale_price = ?, markup_percent = case when sale_price is distinct from ? then null else markup_percent end,
                     image_urls = cast(? as jsonb), updated_at = now()
                 where company_id = ? and product_id = ?
                 """, supplier, manual ? null : reference, manual ? null : name, manual,
@@ -153,7 +153,7 @@ public class ProductEditorService {
                 jdbc.update("update catalog_company_variants set simple = true where company_id = ? and variant_id = ?",
                         company, variantId);
             } else {
-                editOption(company, variantId, true, false, null, null, null, request.simpleStock(), "[]");
+                editOption(company, variantId, true, false, null, null, null, request.simpleStock(), "[]", null);
             }
         } else {
             for (VariantRequest variant : request.variants()) {
@@ -167,7 +167,8 @@ public class ProductEditorService {
                     throw new BusinessException("Uma variação foi informada mais de uma vez");
                 }
                 editOption(company, variantId, false, option != null && option.variant().integrated(), variantReference,
-                        clean(variant.color()), clean(variant.size()), variant.stock(), encodeUrls(variant.imageUrls()));
+                        clean(variant.color()), clean(variant.size()), variant.stock(), encodeUrls(variant.imageUrls()),
+                        clean(variant.commercialName()));
             }
         }
         for (Option option : existing) {
@@ -232,15 +233,15 @@ public class ProductEditorService {
     }
 
     private void editOption(long company, long id, boolean simple, boolean integrated, String reference,
-                            String color, String size, Long stock, String urls) {
+                            String color, String size, Long stock, String urls, String commercialName) {
         jdbc.update("""
                 update catalog_company_variants
                 set simple = ?, edited = true, display_reference = ?, color = ?, size = ?,
-                    image_urls = cast(? as jsonb),
+                    image_urls = cast(? as jsonb), commercial_name = ?,
                     source_stock = case when ? then source_stock else ? end,
                     stock_reported_in_latest = case when ? then stock_reported_in_latest else ? end
                 where company_id = ? and variant_id = ?
-                """, simple, reference, color, size, urls, integrated, stock, integrated, stock != null, company, id);
+                """, simple, reference, color, size, urls, commercialName, integrated, stock, integrated, stock != null, company, id);
     }
 
     private Product read(long company, long id) {
@@ -256,7 +257,7 @@ public class ProductEditorService {
         BigDecimal origin = options.stream().map(Option::variant).map(Variant::sourcePrice)
                 .filter(java.util.Objects::nonNull).max(BigDecimal::compareTo).orElse(null);
         return new Product(id, product.source(), product.reference(), product.name(), product.description(),
-                product.categoryId(), product.supplierId(), product.salePrice(), origin, CatalogPricingService.calculateMargin(origin, product.salePrice()),
+                product.categoryId(), product.supplierId(), product.salePrice(), origin, CatalogPricingService.calculateMarkup(origin, product.salePrice()),
                 images, simple == null ? null : simple.variant(),
                 simple == null ? options.stream().map(Option::variant).toList() : List.of(), revision(product, options));
     }
@@ -283,7 +284,7 @@ public class ProductEditorService {
                 select v.id, v.external_code is not null as integrated, cv.simple,
                        case when cv.edited then cv.display_reference else v.reference end as reference,
                        case when cv.edited then cv.color else v.primary_color end as color,
-                       cv.size, cv.source_price, cv.image_urls, v.image_url,
+                       cv.size, cv.source_price, cv.image_urls, v.image_url, cv.commercial_name,
                        case when cv.confirmation_status = 'CONFIRMED_ABSENT' then 0
                             when cv.stock_reported_in_latest then greatest(cv.source_stock, 0) end as stock
                 from catalog_variants v join catalog_company_variants cv on cv.variant_id = v.id
@@ -292,7 +293,8 @@ public class ProductEditorService {
                 """, (rs, row) -> new Option(new Variant(rs.getLong("id"),
                 rs.getBoolean("simple") ? productReference : rs.getString("reference"), rs.getString("color"),
                 rs.getString("size"), rs.getObject("stock", Long.class), rs.getBigDecimal("source_price"),
-                rs.getBoolean("integrated"), decodeUrls(rs.getString("image_urls"), rs.getString("image_url"))),
+                rs.getBoolean("integrated"), decodeUrls(rs.getString("image_urls"), rs.getString("image_url")),
+                rs.getString("commercial_name")),
                 rs.getBoolean("simple")), company, id);
     }
 

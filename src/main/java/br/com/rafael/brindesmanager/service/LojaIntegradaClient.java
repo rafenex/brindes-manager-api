@@ -18,6 +18,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -44,16 +45,22 @@ public class LojaIntegradaClient {
 
     private final HttpClient http;
     private final ObjectMapper mapper;
+    private final LojaRequestGate gate;
 
     @Autowired
-    public LojaIntegradaClient(ObjectMapper mapper) {
+    public LojaIntegradaClient(ObjectMapper mapper, LojaRequestGate gate) {
         this(HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5))
-                .followRedirects(HttpClient.Redirect.NEVER).version(HttpClient.Version.HTTP_1_1).build(), mapper);
+                .followRedirects(HttpClient.Redirect.NEVER).version(HttpClient.Version.HTTP_1_1).build(), mapper, gate);
     }
 
     LojaIntegradaClient(HttpClient http, ObjectMapper mapper) {
+        this(http, mapper, null);
+    }
+
+    private LojaIntegradaClient(HttpClient http, ObjectMapper mapper, LojaRequestGate gate) {
         this.http = http;
         this.mapper = mapper;
+        this.gate = gate;
     }
 
     public record Category(long id, String name) {}
@@ -79,6 +86,8 @@ public class LojaIntegradaClient {
                 case 429 -> Outcome.RATE_LIMITED;
                 default -> Outcome.UNAVAILABLE;
             };
+        } catch (LojaRequestGate.Limited exception) {
+            return Outcome.RATE_LIMITED;
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return Outcome.UNAVAILABLE;
@@ -141,6 +150,8 @@ public class LojaIntegradaClient {
                         List.copyOf(children)));
             }
             return new CatalogResult(Outcome.CONNECTED, new Catalog(List.copyOf(categories.categories()), List.copyOf(products)));
+        } catch (LojaRequestGate.Limited exception) {
+            return new CatalogResult(Outcome.RATE_LIMITED, null);
         } catch (InterruptedException exception) {
             Thread.currentThread().interrupt();
             return new CatalogResult(Outcome.UNAVAILABLE, null);
@@ -342,7 +353,7 @@ public class LojaIntegradaClient {
                 .header("Authorization", "Basic " + token)
                 .header("Accept", "application/json")
                 .GET().build();
-        var response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        var response = send(request, token);
         return new Response(response.statusCode(), response.body());
     }
 
@@ -359,7 +370,7 @@ public class LojaIntegradaClient {
                 request.header("Content-Type", "application/json")
                         .method(method, HttpRequest.BodyPublishers.ofByteArray(mapper.writeValueAsBytes(payload)));
             }
-            var response = http.send(request.build(), HttpResponse.BodyHandlers.ofByteArray());
+            var response = send(request.build(), token);
             int status = response.statusCode();
             if (status >= 200 && status < 300) {
                 if (response.body().length == 0) return mapper.createObjectNode();
@@ -371,7 +382,7 @@ public class LojaIntegradaClient {
             }
             throw switch (status) {
                 case 401, 403 -> new ResponseStatusException(HttpStatus.CONFLICT, "A Loja Integrada recusou a credencial.");
-                case 429 -> new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS, "Limite de requisições da Loja Integrada atingido.");
+                case 429 -> new LojaRequestGate.Limited(retrySeconds(response));
                 case 400, 409, 422 -> new ResponseStatusException(HttpStatus.CONFLICT, "A Loja Integrada rejeitou a operação de " + operation + ".");
                 default -> new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Falha da Loja Integrada ao " + operation + ".");
             };
@@ -381,6 +392,18 @@ public class LojaIntegradaClient {
         } catch (IOException | IllegalArgumentException ex) {
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Resposta indisponível ao " + operation + ".");
         }
+    }
+
+    private HttpResponse<byte[]> send(HttpRequest request, String token) throws IOException, InterruptedException {
+        if (gate != null) gate.acquire(token);
+        var response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
+        if (gate != null && response.statusCode() == 429) gate.block(token, retrySeconds(response));
+        return response;
+    }
+
+    private static long retrySeconds(HttpResponse<?> response) {
+        return LojaRequestGate.retrySeconds(response.headers() == null
+                ? null : response.headers().firstValue("Retry-After").orElse(null), Instant.now());
     }
 
     private String publicationErrorBody(byte[] bytes, String token) throws IOException {

@@ -23,9 +23,9 @@ public class CatalogPricingService {
     private static final BigDecimal PRICE_LIMIT = BigDecimal.TEN.pow(16);
     private final JdbcTemplate jdbc;
 
-    public record Request(String version, BigDecimal marginPercent, Long variantId, BigDecimal salePrice) {}
+    public record Request(String version, BigDecimal markupPercent, Long variantId, BigDecimal salePrice) {}
     public record Variant(long id, String name, String reference, BigDecimal sourcePrice, BigDecimal salePrice) {}
-    public record Pricing(String version, BigDecimal marginPercent, List<Variant> variants) {}
+    public record Pricing(String version, BigDecimal markupPercent, List<Variant> variants) {}
     private record Row(BigDecimal margin, Variant variant) {}
 
     @Transactional(readOnly = true)
@@ -73,7 +73,7 @@ public class CatalogPricingService {
 
         long group = variant.getProduct().getId();
         Pricing current = read(company, group, false);
-        if (current.marginPercent() != null || current.variants().stream().anyMatch(v -> v.salePrice() != null)) {
+        if (current.markupPercent() != null || current.variants().stream().anyMatch(v -> v.salePrice() != null)) {
             return;
         }
         Pricing result;
@@ -91,23 +91,47 @@ public class CatalogPricingService {
 
     private void persist(long company, long group, Pricing result) {
         jdbc.update("""
-                update catalog_company_products set margin_percent = ?, sale_price = ?, updated_at = now()
+                update catalog_company_products set markup_percent = ?, sale_price = ?, updated_at = now()
                 where company_id = ? and product_id = ?
-                """, result.marginPercent(), result.variants().getFirst().salePrice(), company, group);
+                """, result.markupPercent(), result.variants().getFirst().salePrice(), company, group);
+    }
+
+    @Transactional
+    public boolean priceIfMissing(long company, long group, BigDecimal margin) {
+        lockCompany(company);
+        BigDecimal price = calculateIfUnpriced(read(company, group, true, true), margin);
+        if (price == null) return false;
+        return jdbc.update("""
+                update catalog_company_products set markup_percent = ?, sale_price = ?, updated_at = now()
+                where company_id = ? and product_id = ? and sale_price is null
+                """, margin, price, company, group) == 1;
+    }
+
+    public BigDecimal previewUnpriced(long company, long group, BigDecimal margin) {
+        return calculateIfUnpriced(read(company, group, false, true), margin);
+    }
+
+    private BigDecimal calculateIfUnpriced(Pricing current, BigDecimal margin) {
+        if (current.variants().stream().anyMatch(variant -> variant.salePrice() != null)) return null;
+        return calculate(current, new Request(current.version(), margin, null, null)).variants().getFirst().salePrice();
     }
     private Pricing read(long company, long group, boolean lock) {
+        return read(company, group, lock, false);
+    }
+
+    private Pricing read(long company, long group, boolean lock, boolean allSources) {
         var rows = jdbc.query("""
-                select cp.margin_percent, v.id, v.name,
+                select cp.markup_percent, v.id, v.name,
                        coalesce(cv.display_reference, v.reference, p.reference) as reference, cv.source_price, cp.sale_price
                 from catalog_company_products cp
                 join catalog_products p on p.id = cp.product_id
                 join catalog_variants v on v.product_id = p.id
                 join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
-                where cp.company_id = ? and p.id = ? and p.source = 'XBZ' and not cv.hidden
+                where cp.company_id = ? and p.id = ? and (? or p.source = 'XBZ') and not cv.hidden
                 order by v.id
-                """ + (lock ? " for update of v, cv" : ""), (rs, row) -> new Row(rs.getBigDecimal("margin_percent"),
+                """ + (lock ? " for update of v, cv" : ""), (rs, row) -> new Row(rs.getBigDecimal("markup_percent"),
                 new Variant(rs.getLong("id"), rs.getString("name"),
-                        rs.getString("reference"), rs.getBigDecimal("source_price"), rs.getBigDecimal("sale_price"))), company, group);
+                        rs.getString("reference"), rs.getBigDecimal("source_price"), rs.getBigDecimal("sale_price"))), company, group, allSources);
         if (rows.isEmpty()) {
             throw new NotFoundException("Produto integrado não encontrado");
         }
@@ -127,10 +151,10 @@ public class CatalogPricingService {
         if (!current.version().equals(request.version())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Revise a precificação com os dados atualizados");
         }
-        boolean byMargin = request.marginPercent() != null;
+        boolean byMarkup = request.markupPercent() != null;
         boolean byPrice = request.variantId() != null && request.salePrice() != null;
-        if ((byMargin && (request.variantId() != null || request.salePrice() != null)) || (!byMargin && !byPrice)) {
-            throw new BusinessException("Informe a margem ou o preço de venda de uma variação");
+        if ((byMarkup && (request.variantId() != null || request.salePrice() != null)) || (!byMarkup && !byPrice)) {
+            throw new BusinessException("Informe o acréscimo ou o preço de venda de uma variação");
         }
         if (current.variants().stream().noneMatch(v -> positive(v.sourcePrice()))) {
             throw new BusinessException("Nenhuma variação tem preço de origem positivo");
@@ -144,26 +168,30 @@ public class CatalogPricingService {
                 || price.stripTrailingZeros().scale() > 2)) {
             throw new BusinessException("Informe um preço de venda válido, com centavos e igual ou superior ao maior custo");
         }
-        BigDecimal margin = byMargin ? request.marginPercent()
-                : calculateMargin(origin, price);
-        if (margin.signum() < 0 || margin.compareTo(HUNDRED) >= 0 || margin.stripTrailingZeros().scale() > 4) {
-            throw new BusinessException("Informe uma margem entre 0 e 100%, com até quatro casas e abaixo de 100%");
-        }
+        BigDecimal markup = byMarkup ? request.markupPercent()
+                : calculateMarkup(origin, price);
+        if (byMarkup) validateMarkup(markup);
         BigDecimal salePrice = byPrice ? price
-                : origin.multiply(HUNDRED).divide(HUNDRED.subtract(margin), 2, RoundingMode.HALF_UP);
+                : origin.multiply(BigDecimal.ONE.add(markup.movePointLeft(2))).setScale(2, RoundingMode.HALF_UP);
         if (salePrice.compareTo(PRICE_LIMIT) >= 0) {
             throw new BusinessException("Preço de venda acima do limite");
         }
         var variants = current.variants().stream()
                 .map(v -> new Variant(v.id(), v.name(), v.reference(), v.sourcePrice(), salePrice))
                 .toList();
-        return new Pricing(current.version(), margin, variants);
+        return new Pricing(current.version(), markup, variants);
     }
-    static BigDecimal calculateMargin(BigDecimal origin, BigDecimal salePrice) {
-        if (origin == null || origin.signum() < 0 || !positive(salePrice)) {
+
+    static void validateMarkup(BigDecimal markup) {
+        if (markup == null || markup.signum() < 0 || markup.stripTrailingZeros().scale() > 4) {
+            throw new BusinessException("Informe um acréscimo não negativo com até quatro casas decimais.");
+        }
+    }
+    static BigDecimal calculateMarkup(BigDecimal origin, BigDecimal salePrice) {
+        if (!positive(origin) || salePrice == null || salePrice.signum() < 0) {
             return null;
         }
-        return salePrice.subtract(origin).multiply(HUNDRED).divide(salePrice, 4, RoundingMode.HALF_UP);
+        return salePrice.subtract(origin).multiply(HUNDRED).divide(origin, 4, RoundingMode.HALF_UP);
     }
 
     private static boolean positive(BigDecimal value) {

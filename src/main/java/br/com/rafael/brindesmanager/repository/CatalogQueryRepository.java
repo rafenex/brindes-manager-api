@@ -26,13 +26,15 @@ public class CatalogQueryRepository {
 
     public record Group(Long id, String source, String reference, String name, String description,
                         Boolean active, Long categoryId, String categoryName,
-                        BigDecimal marginPercent, List<String> imageUrls, boolean categoryActive, BigDecimal salePrice) {}
+                        BigDecimal markupPercent, List<String> imageUrls, boolean categoryActive, BigDecimal salePrice) {}
 
     public record Variant(Long id, @JsonIgnore String externalCode, String reference, String name, String description,
                           String primaryColor, String secondaryColor, String sourceCategory,
                           String imageUrl, List<String> imageUrls, String size, BigDecimal height, BigDecimal width,
                           BigDecimal depth, Boolean active, BigDecimal sourcePrice, BigDecimal salePrice,
-                          Long stockQuantity, Boolean available, String confirmationStatus, String supplierName, @JsonIgnore boolean simple) {}
+                          Long stockQuantity, Boolean available, String confirmationStatus, String supplierName,
+                          @JsonIgnore boolean simple, String commercialName, @JsonIgnore String sourceReference,
+                          @JsonIgnore String supplierImage, @JsonIgnore boolean linkedOption) {}
 
     public record GroupVariant(Long productId, Variant variant) {}
     public record GroupPage(long total, List<Group> groups, Summary lastSync) {}
@@ -43,8 +45,31 @@ public class CatalogQueryRepository {
             join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
             left join categories c on c.id = coalesce(cp.category_id, p.category_id) and c.company_id = cp.company_id
             """;
+    private static final String SELECT_GROUP = """
+            select p.id, p.source, coalesce(cp.display_reference, p.reference) as reference,
+                   coalesce(cp.display_name, p.name, p.reference) as display_name,
+                   """ + PRODUCT_DESCRIPTION + """
+                   as description, p.active, c.id as category_id, c.name as category_name,
+                   cp.markup_percent, cp.sale_price, c.active as category_active,
+                   case when cp.image_urls is not null then array(select jsonb_array_elements_text(cp.image_urls)) end as images
+            """;
 
     private final JdbcTemplate jdbc;
+
+    public List<Long> selection(long company, String query, String source, Boolean priced, Long supplier, Long category) {
+        var filter = filter(company, query, source, priced, false, supplier, category);
+        return jdbc.queryForList("select p.id " + FROM + filter.sql() + " order by p.id",
+                Long.class, arguments(company, filter.arguments()).toArray());
+    }
+
+    public List<Group> selectedGroups(long company, List<Long> ids) {
+        return jdbc.query(connection -> {
+            var statement = connection.prepareStatement(SELECT_GROUP + FROM + " where p.id = any (?)");
+            statement.setLong(1, company);
+            statement.setArray(2, connection.createArrayOf("bigint", ids.toArray()));
+            return statement;
+        }, (rs, row) -> readGroup(rs, rs.getLong("id")));
+    }
 
     public GroupPage groups(long company, String query, String source, int size, long offset) {
         return groups(company, query, source, null, size, offset);
@@ -68,14 +93,7 @@ public class CatalogQueryRepository {
         args.add(company);
         var rows = jdbc.query("""
                 with matching as (
-                    select p.id, p.source, coalesce(cp.display_reference, p.reference) as reference,
-                           coalesce(cp.display_name, p.name, p.reference) as display_name,
-                           """ + PRODUCT_DESCRIPTION + """
-                           as description,
-                           p.active, c.id as category_id, c.name as category_name,
-                           cp.margin_percent, cp.sale_price, c.active as category_active, case when cp.image_urls is not null then
-                               array(select jsonb_array_elements_text(cp.image_urls)) end as images
-                """ + FROM + filter.sql() + """
+                """ + SELECT_GROUP + FROM + filter.sql() + """
                 ), page as (
                     select * from matching
                     order by lower(display_name), reference, id limit ? offset ?
@@ -89,15 +107,18 @@ public class CatalogQueryRepository {
                 order by lower(page.display_name), page.reference, page.id
                 """, (rs, row) -> {
             Long id = rs.getObject("id", Long.class);
-            Group group = id == null ? null : new Group(id, rs.getString("source"),
-                    rs.getString("reference"), rs.getString("display_name"), rs.getString("description"),
-                    rs.getBoolean("active"), rs.getObject("category_id", Long.class), rs.getString("category_name"),
-                    rs.getBigDecimal("margin_percent"), imageUrls(rs),
-                    rs.getBoolean("category_active"), rs.getBigDecimal("sale_price"));
+            Group group = id == null ? null : readGroup(rs, id);
             return new PageRow(rs.getLong("total"), group, XbzCatalogSyncRepository.readSummary(rs));
         }, args.toArray());
         return new GroupPage(rows.getFirst().total(), rows.stream().map(PageRow::group)
                 .filter(Objects::nonNull).toList(), rows.getFirst().lastSync());
+    }
+
+    private static Group readGroup(java.sql.ResultSet rs, long id) throws java.sql.SQLException {
+        return new Group(id, rs.getString("source"), rs.getString("reference"), rs.getString("display_name"),
+                rs.getString("description"), rs.getBoolean("active"), rs.getObject("category_id", Long.class),
+                rs.getString("category_name"), rs.getBigDecimal("markup_percent"), imageUrls(rs),
+                rs.getBoolean("category_active"), rs.getBigDecimal("sale_price"));
     }
 
     public List<GroupVariant> variants(long company, List<Group> groups) {
@@ -129,7 +150,9 @@ public class CatalogQueryRepository {
                                 else array(select jsonb_array_elements_text(cv.image_urls)) end as images, cv.size,
                            v.height, v.width, v.depth, v.active,
                            cv.source_price, cp.sale_price, cv.confirmation_status, cv.simple,
-                           s.name as supplier_name,
+                           s.name as supplier_name, cv.commercial_name, v.reference as source_reference,
+                           v.image_url as supplier_image,
+                           (lv.external_id is not null or (p.loja_integrada_id is not null and v.loja_integrada_id is not null)) as linked_option,
                            case when cv.confirmation_status = 'CONFIRMED_ABSENT' then 0
                                 when cv.confirmation_status = 'PRESENT' and cv.stock_reported_in_latest
                                 then greatest(cv.source_stock, 0) end as stock_quantity
@@ -138,6 +161,8 @@ public class CatalogQueryRepository {
                     join catalog_products p on p.id = v.product_id
                     join catalog_company_products cp on cp.product_id = p.id and cp.company_id = cv.company_id
                     left join suppliers s on s.id = cp.supplier_id and s.company_id = cv.company_id
+                    left join loja_publication_variants lv on lv.company_id = cv.company_id
+                        and lv.product_id = v.product_id and lv.variant_id = v.id
                     """ + " where not cv.hidden" + (activeOnly ? " and v.active" : "")
                     + (supplierId != null ? " and s.id = ?" : "") + """
                      order by v.product_id, v.external_code nulls last, v.id
@@ -157,7 +182,9 @@ public class CatalogQueryRepository {
                     rs.getString("image_url"), imageUrls(rs), rs.getString("size"), rs.getBigDecimal("height"), rs.getBigDecimal("width"),
                     rs.getBigDecimal("depth"), rs.getBoolean("active"), rs.getBigDecimal("source_price"),
                     rs.getBigDecimal("sale_price"), stock, stock == null ? null : stock > 0,
-                    rs.getString("confirmation_status"), rs.getString("supplier_name"), rs.getBoolean("simple"));
+                    rs.getString("confirmation_status"), rs.getString("supplier_name"), rs.getBoolean("simple"),
+                    rs.getString("commercial_name"), rs.getString("source_reference"),
+                    rs.getString("supplier_image"), rs.getBoolean("linked_option"));
             return new GroupVariant(rs.getLong("product_id"), variant);
         });
     }

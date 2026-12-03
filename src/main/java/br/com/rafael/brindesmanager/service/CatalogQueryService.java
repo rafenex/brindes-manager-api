@@ -21,7 +21,7 @@ import java.util.Locale;
 public class CatalogQueryService {
     public record Item(Long id, String source, String reference, String name, String description,
                        Boolean active, Long categoryId, String categoryName,
-                       BigDecimal marginPercent, List<String> imageUrls, List<Variant> variants,
+                       BigDecimal markupPercent, List<String> imageUrls, List<Variant> variants,
                        String publicationStatus, String publicationError, boolean canWithdraw, String publicationBlockReason) {}
 
     public record Page(List<Item> items, int page, int size, long totalItems, Summary lastSync) {}
@@ -72,7 +72,7 @@ public class CatalogQueryService {
             var state = states.get(group.id());
             var productVariants = variants.getOrDefault(group.id(), List.of());
             return new Item(group.id(), group.source(), group.reference(), group.name(), group.description(),
-                    group.active(), group.categoryId(), group.categoryName(), group.marginPercent(), group.imageUrls(),
+                    group.active(), group.categoryId(), group.categoryName(), group.markupPercent(), group.imageUrls(),
                     productVariants, state == null ? "NOT_PUBLISHED" : state.state(),
                     state == null ? null : state.error(), state != null && state.canWithdraw(),
                     LojaIntegradaPublicationService.publicationBlockReason(group, productVariants));

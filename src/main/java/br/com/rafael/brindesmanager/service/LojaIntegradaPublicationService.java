@@ -40,7 +40,7 @@ public class LojaIntegradaPublicationService {
     private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
     private static final String QUOTE_NOTICES = "<p>Preço unitário estimado. Os valores estão sujeitos à confirmação conforme "
             + "quantidade, personalização e frete.</p><p>A disponibilidade está sujeita à confirmação no fechamento do pedido.</p>";
-    private record Variation(Variant product, String sku) {}
+    private record Variation(Variant product, String sku, String label) {}
     private record Delivery(String sku, boolean simple, List<Variation> variants) {}
 
     private final CurrentUserService currentUser;
@@ -51,19 +51,40 @@ public class LojaIntegradaPublicationService {
     private final ObjectMapper mapper;
 
     public Status publish(long productId) {
-        long company = currentUser.getCurrentCompanyId();
+        return publish(currentUser.getCurrentCompanyId(), productId, false, () -> {});
+    }
+
+    Status publish(long company, long productId, boolean skipPublished, Runnable heartbeat) {
         return publications.exclusively(company, renew -> {
+            if (skipPublished && isPublished(company, productId)) return null;
             Product product = publications.product(company, productId);
             publications.begin(company, productId);
             try {
                 Delivery delivery = validate(company, product);
-                publish(company, new Session(credentials.requireToken("publicar"), renew), product, delivery);
+                publish(company, new Session(credentials.requireToken(company, "publicar"), () -> {
+                    heartbeat.run();
+                    renew.run();
+                }), product, delivery);
                 return finish(company, productId, "PUBLISHED");
             } catch (ResponseStatusException failure) {
                 publications.finish(company, productId, "FAILED", failure.getReason());
                 throw failure;
             }
         });
+    }
+
+    boolean isPublished(long company, long productId) {
+        var state = publications.statuses(company, List.of(productId)).get(productId);
+        return state != null && state.canWithdraw();
+    }
+
+    String blockReason(long company, long productId) {
+        try {
+            validate(company, publications.product(company, productId));
+            return null;
+        } catch (ResponseStatusException error) {
+            return error.getReason();
+        }
     }
 
     public Status withdraw(long productId) {
@@ -99,8 +120,12 @@ public class LojaIntegradaPublicationService {
     }
 
     static String publicationBlockReason(Group group, List<Variant> variants) {
+        return publicationBlockReason(group, variants, true);
+    }
+
+    static String publicationBlockReason(Group group, List<Variant> variants, boolean requirePrice) {
         try {
-            validate(group, variants);
+            validate(group, variants, requirePrice);
             return null;
         } catch (ResponseStatusException error) {
             return error.getReason();
@@ -108,6 +133,10 @@ public class LojaIntegradaPublicationService {
     }
 
     private static Delivery validate(Group group, List<Variant> variants) {
+        return validate(group, variants, true);
+    }
+
+    private static Delivery validate(Group group, List<Variant> variants, boolean requirePrice) {
         if (!group.active()) throw badRequest("Ative o produto antes de publicar.");
         if (group.categoryId() == null || !group.categoryActive()) {
             throw badRequest("Selecione uma categoria ativa para publicar o produto.");
@@ -118,7 +147,21 @@ public class LojaIntegradaPublicationService {
         boolean simple = variants.isEmpty() || (variants.size() == 1
                 && (variants.getFirst().simple()
                 || ("XBZ".equals(group.source()) && variants.getFirst().primaryColor() == null
+                    && variants.getFirst().secondaryColor() == null
                     && variants.getFirst().size() == null)));
+        var entries = simple ? List.<LojaVariationLabels.Entry>of()
+                : variants.stream().map(variant -> labelEntry(group, variant)).toList();
+        var labels = LojaVariationLabels.names(entries);
+        var conflicts = LojaVariationLabels.duplicates(entries, labels);
+        var unlinked = new HashSet<Long>();
+        variants.stream().filter(variant -> !variant.linkedOption()).forEach(variant -> unlinked.add(variant.id()));
+        for (var conflict : conflicts) {
+            if (conflict.stream().noneMatch(entry -> unlinked.contains(entry.id()))) continue;
+            var ids = conflict.stream().map(LojaVariationLabels.Entry::id).collect(java.util.stream.Collectors.toSet());
+            String references = variants.stream().filter(v -> ids.contains(v.id()))
+                    .map(v -> Objects.toString(v.reference(), "#" + v.id())).collect(java.util.stream.Collectors.joining(", "));
+            throw badRequest("A opção " + labels.get(conflict.getFirst().id()) + " é ambígua. Edite o nome comercial de: " + references + ".");
+        }
         var missing = new ArrayList<String>();
         var resolved = new ArrayList<Variation>();
         var references = new HashSet<String>();
@@ -133,12 +176,14 @@ public class LojaIntegradaPublicationService {
             if (!simple && !references.add(sku.toLowerCase(Locale.ROOT))) {
                 throw badRequest("As referências geram o mesmo SKU na Loja Integrada: " + sku + ".");
             }
-            if (variant.salePrice() == null || variant.salePrice().signum() < 0) missing.add(variantReference);
+            if (requirePrice && (variant.salePrice() == null || variant.salePrice().signum() < 0)) missing.add(variantReference);
             validateImages(images(variant));
-            resolved.add(new Variation(variant, sku));
+            resolved.add(new Variation(variant, sku, labels.get(variant.id())));
         }
         if (!missing.isEmpty()) throw badRequest("Informe o preço de venda para: " + String.join(", ", missing));
-        if (group.salePrice() == null || group.salePrice().signum() < 0) throw badRequest("Informe o preço de venda do produto.");
+        if (requirePrice && (group.salePrice() == null || group.salePrice().signum() < 0)) {
+            throw badRequest("Informe o preço de venda do produto.");
+        }
         return new Delivery(parentSku, simple, resolved);
     }
 
@@ -169,15 +214,7 @@ public class LojaIntegradaPublicationService {
 
         Long grade = null;
         if (!delivery.simple()) {
-            var options = new HashSet<String>();
-            for (var variation : delivery.variants()) {
-                if (existingVariants.get(variation.product().id()) != null) continue;
-                String option = displayOption(variation.product());
-                if (!options.add(option.toLowerCase(Locale.ROOT))) {
-                    throw badRequest("Mais de uma variação usa a opção " + option + ". Diferencie a cor ou o tamanho.");
-                }
-            }
-            if (!options.isEmpty()) {
+            if (existingVariants.values().stream().anyMatch(Objects::isNull)) {
                 if (existing == null) {
                     grade = store.colorGrade(session);
                 } else {
@@ -240,11 +277,12 @@ public class LojaIntegradaPublicationService {
                                 JsonNode previous, Map<String, Long> parentImageIds) {
         long local = product.group().id();
         var variant = item.product();
-        String name = variant.name() == null ? product.group().name() : variant.name();
+        String name = variant.commercialName() != null ? variant.commercialName()
+                : variant.name() == null ? product.group().name() : variant.name();
         String description = product.editedDescription() || variant.description() == null
                 ? product.group().description() : variant.description();
         var imageIds = images(variant).stream().map(parentImageIds::get).distinct().toList();
-        String label = displayOption(variant);
+        String label = item.label();
         var payload = store.productPayload(previous)
                 .put("sku", item.sku()).put("nome", name)
                 .put("tipo", "atributo_opcao").put("pai", uri(parent));
@@ -395,20 +433,16 @@ public class LojaIntegradaPublicationService {
         return product.importedId() == null ? null : publications.importedVariant(company, variant.id());
     }
 
-    private static String displayOption(Variant variant) {
-        var text = new ArrayList<String>();
-        if (variant.primaryColor() != null && !variant.primaryColor().isBlank()) text.add(colorLabel(variant.primaryColor()));
-        if (variant.secondaryColor() != null && !variant.secondaryColor().isBlank()) text.add(colorLabel(variant.secondaryColor()));
-        String color = String.join("/", text);
-        if (variant.size() != null && !variant.size().isBlank()) {
-            return color.isEmpty() ? variant.size().strip() : color + " - " + variant.size().strip();
+    private static LojaVariationLabels.Entry labelEntry(Group group, Variant variant) {
+        String sourceReference = variant.sourceReference();
+        String suffix = null;
+        if ("XBZ".equals(group.source()) && variant.externalCode() != null && sourceReference != null) {
+            int separator = sourceReference.lastIndexOf('-');
+            if (separator >= 0) suffix = sourceReference.substring(separator + 1);
         }
-        return color.isEmpty() ? "Sem cor" : color;
-    }
-
-    private static String colorLabel(String color) {
-        String value = color.strip().toLowerCase(Locale.ROOT);
-        return value.substring(0, 1).toUpperCase(Locale.ROOT) + value.substring(1);
+        return new LojaVariationLabels.Entry(variant.id(), variant.primaryColor(), variant.secondaryColor(),
+                variant.size(), suffix, variant.commercialName(), variant.name(), variant.description(),
+                variant.supplierImage(), variant.height(), variant.width(), variant.depth());
     }
 
     private static String descriptionHtml(String description) {

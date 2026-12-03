@@ -26,7 +26,7 @@ class XbzCatalogSyncPreservationIntegrationTest extends CatalogIntegrationSuppor
 
         long variantId = jdbc.queryForObject(
                 "select id from catalog_variants where external_code = 'P1'", Long.class);
-        jdbc.update("update catalog_company_products set margin_percent = 25 where company_id = ?",
+        jdbc.update("update catalog_company_products set markup_percent = 25 where company_id = ?",
                 tenant.company());
         jdbc.update("update catalog_company_products set sale_price = 99.90 where company_id = ? and product_id = (select product_id from catalog_variants where id = ?)",
                 tenant.company(), variantId);
@@ -46,13 +46,13 @@ class XbzCatalogSyncPreservationIntegrationTest extends CatalogIntegrationSuppor
         assertThat(sync(tenant).getStatusCode()).isEqualTo(HttpStatus.OK);
 
         assertThat(jdbc.queryForObject("""
-                select margin_percent from catalog_company_products
+                select markup_percent from catalog_company_products
                 where company_id = ? and product_id = (
                     select product_id from catalog_variants where id = ?)
                 """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("25");
         assertThat(jdbc.queryForObject("""
                 select sale_price from catalog_company_products where company_id = ? and product_id = (select product_id from catalog_variants where id = ?)
-                """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("102.67");
+                """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("96.25");
         assertThat(jdbc.queryForObject("""
                 select source_price from catalog_company_variants where company_id = ? and variant_id = ?
                 """, BigDecimal.class, tenant.company(), variantId)).isEqualByComparingTo("77.00");
@@ -78,7 +78,7 @@ class XbzCatalogSyncPreservationIntegrationTest extends CatalogIntegrationSuppor
 
         var catalog = call(token, org.springframework.http.HttpMethod.GET, "/api/catalog?q=P1", null).getBody();
         var variant = catalog.path("items").get(0).path("variants").get(0);
-        assertThat(variant.path("salePrice").decimalValue()).isEqualByComparingTo("102.67");
-        assertThat(catalog.path("items").get(0).path("marginPercent").decimalValue()).isEqualByComparingTo("25");
+        assertThat(variant.path("salePrice").decimalValue()).isEqualByComparingTo("96.25");
+        assertThat(catalog.path("items").get(0).path("markupPercent").decimalValue()).isEqualByComparingTo("25");
     }
 }

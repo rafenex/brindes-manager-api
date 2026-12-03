@@ -60,7 +60,7 @@ public class LojaPublicationRepository {
                     coalesce(cp.display_name, p.name, p.reference) as name,
                     """ + CatalogQueryRepository.PRODUCT_DESCRIPTION + """
                     as description, nullif(btrim(cp.display_description), '') is not null as edited_description,
-                    cp.sale_price, cp.margin_percent, c.id as category_id, c.name as category_name, c.active as category_active,
+                    cp.sale_price, cp.markup_percent, c.id as category_id, c.name as category_name, c.active as category_active,
                     array(select jsonb_array_elements_text(cp.image_urls)) as images
                 from catalog_company_products cp join catalog_products p on p.id = cp.product_id
                 left join categories c on c.company_id = cp.company_id and c.id = coalesce(cp.category_id, p.category_id)
@@ -69,7 +69,7 @@ public class LojaPublicationRepository {
             var images = row.getArray("images");
             var group = new CatalogQueryRepository.Group(row.getLong("id"), row.getString("source"), row.getString("reference"),
                     row.getString("name"), row.getString("description"), row.getBoolean("active"),
-                    row.getObject("category_id", Long.class), row.getString("category_name"), row.getBigDecimal("margin_percent"),
+                    row.getObject("category_id", Long.class), row.getString("category_name"), row.getBigDecimal("markup_percent"),
                     images == null ? List.of() : List.of((String[]) images.getArray()),
                     row.getBoolean("category_active"), row.getBigDecimal("sale_price"));
             return new Product(group, row.getObject("loja_integrada_id", Long.class), row.getBoolean("edited_description"));

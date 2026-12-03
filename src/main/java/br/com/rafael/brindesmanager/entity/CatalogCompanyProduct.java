@@ -28,8 +28,8 @@ public class CatalogCompanyProduct {
     @JoinColumn(name = "category_id")
     private Category category;
 
-    @Column(name = "margin_percent", precision = 9, scale = 4)
-    private BigDecimal marginPercent;
+    @Column(name = "markup_percent", precision = 50, scale = 24)
+    private BigDecimal markupPercent;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;

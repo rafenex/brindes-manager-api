@@ -51,20 +51,20 @@ class OrderCatalogSelectionIntegrationTest extends CatalogIntegrationSupport {
         assertThat(belowOrigin.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(call(owner.token(), HttpMethod.POST, "/api/orders", request(owner, noSource, 25))
                 .getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        assertThat(call(owner.token(), HttpMethod.GET, pricing, null).getBody().path("marginPercent").isNull()).isTrue();
+        assertThat(call(owner.token(), HttpMethod.GET, pricing, null).getBody().path("markupPercent").isNull()).isTrue();
 
         String order = "/api/orders/" + belowOrigin.getBody().path("id").asLong();
         var rollback = Map.of("customerId", owner.customer(), "items", List.of(
                 Map.of("productId", first, "quantity", 1, "unitPrice", 100),
                 Map.of("productId", Long.MAX_VALUE, "quantity", 1)));
         assertThat(call(owner.token(), HttpMethod.PUT, order, rollback).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(call(owner.token(), HttpMethod.GET, pricing, null).getBody().path("marginPercent").isNull()).isTrue();
+        assertThat(call(owner.token(), HttpMethod.GET, pricing, null).getBody().path("markupPercent").isNull()).isTrue();
 
         var initialized = call(owner.token(), HttpMethod.PUT, order, request(owner, first, 100));
         assertThat(initialized.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(initialized.getBody().path("items").get(0).path("productId").asLong()).isEqualTo(first);
         var prices = call(owner.token(), HttpMethod.GET, pricing, null).getBody();
-        assertThat(prices.path("marginPercent").decimalValue()).isEqualByComparingTo("20");
+        assertThat(prices.path("markupPercent").decimalValue()).isEqualByComparingTo("25");
         assertThat(variant(prices, "PED-1-REF").path("salePrice").decimalValue()).isEqualByComparingTo("100");
         assertThat(variant(prices, "PED-2-REF").path("salePrice").decimalValue()).isEqualByComparingTo("100");
         assertThat(variant(prices, "PED-3-REF").path("salePrice").decimalValue()).isEqualByComparingTo("100");

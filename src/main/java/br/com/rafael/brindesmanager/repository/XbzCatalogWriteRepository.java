@@ -142,7 +142,7 @@ public class XbzCatalogWriteRepository {
         });
         jdbc.update("""
                 update catalog_company_products cp
-                set sale_price = round(costs.origin * 100 / (100 - cp.margin_percent), 2)
+                set sale_price = round(costs.origin * (1 + cp.markup_percent * 0.01), 2)
                 from (
                     select v.product_id, max(cv.source_price)::numeric(32, 12) as origin
                     from catalog_company_variants cv join catalog_variants v on v.id = cv.variant_id
@@ -150,7 +150,8 @@ public class XbzCatalogWriteRepository {
                     group by v.product_id
                 ) costs
                 where cp.company_id = ? and cp.product_id = costs.product_id
-                  and cp.margin_percent >= 0 and cp.margin_percent < 100
+                  and cp.markup_percent >= 0
+                  and round(costs.origin * (1 + cp.markup_percent * 0.01), 2) < 10000000000000000
                 """, company, company);
         return products.size();
     }

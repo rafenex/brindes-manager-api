@@ -96,7 +96,10 @@ public class LojaIntegradaService {
     }
 
     String requireToken(String action) {
-        long company = currentUser.getCurrentCompanyId();
+        return requireToken(currentUser.getCurrentCompanyId(), action);
+    }
+
+    String requireToken(long company, String action) {
         return cipher.decrypt(requireCredential(company, action).encryptedToken(), company, 0, PURPOSE);
     }
 
