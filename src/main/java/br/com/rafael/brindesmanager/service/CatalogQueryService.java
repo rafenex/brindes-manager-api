@@ -52,6 +52,13 @@ public class CatalogQueryService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page read(long company, int page, int size, String query, String source, Boolean priced,
                      boolean orderSelection, Long supplierId, Long categoryId) {
+        return read(company, page, size, query, source, priced, orderSelection, supplierId, categoryId,
+                CatalogQueryRepository.Sort.DEFAULT);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page read(long company, int page, int size, String query, String source, Boolean priced,
+                     boolean orderSelection, Long supplierId, Long categoryId, CatalogQueryRepository.Sort sort) {
         if (page < 0 || size < 1 || size > 100) {
             throw new BusinessException("Paginação inválida");
         }
@@ -59,7 +66,7 @@ public class CatalogQueryService {
         String search = query == null ? "" : query.strip();
         long offset = (long) page * size;
         var groupPage = resolveGroups(company, search, normalizedSource, priced, size, offset,
-                orderSelection, supplierId, categoryId);
+                orderSelection, supplierId, categoryId, sort);
         var groups = groupPage.groups();
         var variants = new HashMap<Long, List<Variant>>();
         var matchingVariants = orderSelection || supplierId != null
@@ -83,7 +90,11 @@ public class CatalogQueryService {
     private CatalogQueryRepository.GroupPage resolveGroups(long company, String search, String normalizedSource,
                                                          Boolean priced, int size, long offset,
                                                          boolean orderSelection, Long supplierId,
-                                                         Long categoryId) {
+                                                         Long categoryId, CatalogQueryRepository.Sort sort) {
+        if (!CatalogQueryRepository.Sort.DEFAULT.equals(sort)) {
+            return catalog.groups(company, search, normalizedSource, priced, size, offset, orderSelection,
+                    supplierId, categoryId, sort);
+        }
         if (!orderSelection && supplierId == null && categoryId == null) {
             return priced == null
                     ? catalog.groups(company, search, normalizedSource, size, offset)

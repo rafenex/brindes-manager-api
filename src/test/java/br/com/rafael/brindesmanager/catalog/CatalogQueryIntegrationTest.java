@@ -6,10 +6,77 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 class CatalogQueryIntegrationTest extends CatalogIntegrationSupport {
+
+    @Test
+    void sortsFilteredCatalogBeforePaginationWithUnknownValuesLast() {
+        var owner = fixture();
+        var other = fixture();
+        long category = category(owner.token(), "Ordenação");
+        long supplier = manualSupplier(owner.token());
+        createWithSupplier(owner.token(), "SORT-A", "Zeta", supplier, category);
+        createWithSupplier(owner.token(), "SORT-B", "Alfa", supplier, category);
+        createWithSupplier(owner.token(), "SORT-C", "Meio", supplier, category);
+        createWithSupplier(owner.token(), "SORT-D", "Aardvark", supplier, category);
+        createProduct(other, "SORT-FOREIGN", "Alheio", BigDecimal.ZERO, "Outra categoria");
+        setValues(owner.company(), "SORT-A", 5, 2, 3L);
+        setValues(owner.company(), "SORT-B", 10, 4, 0L);
+        setValues(owner.company(), "SORT-C", 10, 4, 7L);
+        setValues(owner.company(), "SORT-D", null, null, null);
+        long extraVariant = jdbc.queryForObject("""
+                insert into catalog_variants(product_id, owner_company_id, reference)
+                select id, owner_company_id, 'SORT-A-EXTRA' from catalog_products
+                where owner_company_id = ? and reference = 'SORT-A' returning id
+                """, Long.class, owner.company());
+        jdbc.update("""
+                insert into catalog_company_variants(company_id, variant_id, source_price, source_stock,
+                    stock_reported_in_latest, confirmation_status)
+                values (?, ?, 99, 4, true, 'PRESENT')
+                """, owner.company(), extraVariant);
+
+        String path = "/api/catalog?q=SORT&source=MANUAL&categoryId=" + category + "&supplierId=" + supplier;
+        assertThat(sorted(owner.token(), path, "product", "asc")).containsExactly("SORT-D", "SORT-B", "SORT-C", "SORT-A");
+        assertThat(sorted(owner.token(), path, "product", "desc")).containsExactly("SORT-A", "SORT-C", "SORT-B", "SORT-D");
+        for (String field : List.of("originPrice", "salePrice")) {
+            assertThat(sorted(owner.token(), path, field, "asc")).containsExactly("SORT-A", "SORT-B", "SORT-C", "SORT-D");
+            assertThat(sorted(owner.token(), path, field, "desc")).containsExactly("SORT-B", "SORT-C", "SORT-A", "SORT-D");
+        }
+        assertThat(sorted(owner.token(), path, "stock", "asc")).containsExactly("SORT-B", "SORT-C", "SORT-A", "SORT-D");
+        assertThat(sorted(owner.token(), path, "stock", "desc")).containsExactly("SORT-C", "SORT-A", "SORT-B", "SORT-D");
+        assertThat(call(other.token(), HttpMethod.GET, path + "&sort=stock", null).getBody().path("items")).isEmpty();
+        assertThat(call(owner.token(), HttpMethod.GET, path + "&sort=price", null).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(call(owner.token(), HttpMethod.GET, path + "&direction=other", null).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    private List<String> sorted(String token, String path, String field, String direction) {
+        var references = new ArrayList<String>();
+        for (int page = 0; page < 4; page++) {
+            var response = call(token, HttpMethod.GET,
+                    path + "&size=1&page=" + page + "&sort=" + field + "&direction=" + direction, null);
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(response.getBody().path("totalItems").asInt()).isEqualTo(4);
+            references.add(response.getBody().path("items").get(0).path("reference").asText());
+        }
+        return references;
+    }
+
+    private void setValues(long company, String reference, Integer sale, Integer origin, Long stock) {
+        jdbc.update("""
+                update catalog_company_products cp set sale_price = ?
+                from catalog_products p where p.id = cp.product_id and cp.company_id = ? and p.reference = ?
+                """, sale, company, reference);
+        jdbc.update("""
+                update catalog_company_variants cv set source_price = ?, source_stock = ?,
+                    stock_reported_in_latest = ?
+                from catalog_variants v join catalog_products p on p.id = v.product_id
+                where cv.variant_id = v.id and cv.company_id = ? and p.reference = ?
+                """, origin, stock, stock != null, company, reference);
+    }
 
     @Test
     void paginatesGroupsSearchesAndFiltersWithoutAnyProviderCall() {

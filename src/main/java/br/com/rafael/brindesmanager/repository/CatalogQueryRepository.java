@@ -40,6 +40,16 @@ public class CatalogQueryRepository {
     public record GroupPage(long total, List<Group> groups, Summary lastSync) {}
     private record PageRow(long total, Group group, Summary lastSync) {}
 
+    public enum SortField { PRODUCT, ORIGIN_PRICE, SALE_PRICE, STOCK }
+    public record Sort(SortField field, boolean descending) {
+        public static final Sort DEFAULT = new Sort(SortField.PRODUCT, false);
+    }
+
+    private static final String STOCK_QUANTITY = """
+            case when cv.confirmation_status = 'CONFIRMED_ABSENT' then 0
+                 when cv.confirmation_status = 'PRESENT' and cv.stock_reported_in_latest
+                 then greatest(cv.source_stock, 0) end
+            """;
     private static final String FROM = """
             from catalog_products p
             join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
@@ -86,17 +96,27 @@ public class CatalogQueryRepository {
 
     public GroupPage groups(long company, String query, String source, Boolean priced, int size, long offset,
                             boolean activeOnly, Long supplierId, Long categoryId) {
+        return groups(company, query, source, priced, size, offset, activeOnly, supplierId, categoryId, Sort.DEFAULT);
+    }
+
+    public GroupPage groups(long company, String query, String source, Boolean priced, int size, long offset,
+                            boolean activeOnly, Long supplierId, Long categoryId, Sort sort) {
         var filter = filter(company, query, source, priced, activeOnly, supplierId, categoryId);
+        String sortColumn = sort.field() == SortField.PRODUCT ? "lower(display_name)" : "sort_value";
+        String ordering = sortColumn + (sort.descending() ? " desc" : " asc") + " nulls last, "
+                + (sort.field() == SortField.PRODUCT ? "" : "lower(display_name), ") + "reference, id";
         List<Object> args = arguments(company, filter.arguments());
         args.add(size);
         args.add(offset);
         args.add(company);
         var rows = jdbc.query("""
                 with matching as (
-                """ + SELECT_GROUP + FROM + filter.sql() + """
+                """ + SELECT_GROUP + sortProjection(sort.field(), activeOnly) + FROM + filter.sql() + """
                 ), page as (
                     select * from matching
-                    order by lower(display_name), reference, id limit ? offset ?
+                    order by
+                """ + ordering + """
+                    limit ? offset ?
                 ), sync as materialized (
                 """ + XbzCatalogSyncRepository.SUMMARY_SQL + """
                 )
@@ -104,14 +124,32 @@ public class CatalogQueryRepository {
                 from (select count(*) as total from matching) totals
                 left join page on true
                 left join sync on true
-                order by lower(page.display_name), page.reference, page.id
-                """, (rs, row) -> {
+                order by
+                """ + ordering, (rs, row) -> {
             Long id = rs.getObject("id", Long.class);
             Group group = id == null ? null : readGroup(rs, id);
             return new PageRow(rs.getLong("total"), group, XbzCatalogSyncRepository.readSummary(rs));
         }, args.toArray());
         return new GroupPage(rows.getFirst().total(), rows.stream().map(PageRow::group)
                 .filter(Objects::nonNull).toList(), rows.getFirst().lastSync());
+    }
+
+    private static String sortProjection(SortField field, boolean activeOnly) {
+        if (field == SortField.PRODUCT) return "";
+        String value = switch (field) {
+            case ORIGIN_PRICE -> """
+                    (array_agg(cv.source_price order by v.external_code nulls last, v.id)
+                        filter (where cv.source_price is not null))[1]
+                    """;
+            case SALE_PRICE -> "case when count(*) > 0 then cp.sale_price end";
+            case STOCK -> "sum(" + STOCK_QUANTITY + ")";
+            case PRODUCT -> throw new IllegalArgumentException("Campo de ordenação inválido");
+        };
+        return ", (select " + value + "\n" + """
+                from catalog_variants v
+                join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
+                where v.product_id = p.id and not cv.hidden
+                """ + (activeOnly ? " and v.active" : "") + ") as sort_value ";
     }
 
     private static Group readGroup(java.sql.ResultSet rs, long id) throws java.sql.SQLException {
@@ -153,9 +191,8 @@ public class CatalogQueryRepository {
                            s.name as supplier_name, cv.commercial_name, v.reference as source_reference,
                            v.image_url as supplier_image,
                            (lv.external_id is not null or (p.loja_integrada_id is not null and v.loja_integrada_id is not null)) as linked_option,
-                           case when cv.confirmation_status = 'CONFIRMED_ABSENT' then 0
-                                when cv.confirmation_status = 'PRESENT' and cv.stock_reported_in_latest
-                                then greatest(cv.source_stock, 0) end as stock_quantity
+                           """ + STOCK_QUANTITY + """
+                           as stock_quantity
                     from page_variants v
                     join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
                     join catalog_products p on p.id = v.product_id
