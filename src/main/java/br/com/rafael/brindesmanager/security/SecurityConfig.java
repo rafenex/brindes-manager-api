@@ -50,7 +50,16 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/swagger-ui.html"
                         ).permitAll()
-                        .requestMatchers("/api/users/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/integrations/gmail/oauth/callback").permitAll()
+                        .requestMatchers("/api/integrations/gmail", "/api/integrations/gmail/**").hasRole("ADMIN")
+                        .requestMatchers("/api/users/**", "/api/integrations/xbz", "/api/integrations/xbz/**", "/api/integrations/loja-integrada",
+                                "/api/integrations/loja-integrada/**").hasRole("ADMIN")
+                        .requestMatchers("/api/catalog/batch/**", "/api/catalog/*/pricing", "/api/catalog/*/loja-integrada/**").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/products", "/api/products/editor").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/products/*", "/api/products/editor/*").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/api/products/*/category").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/products/*").hasRole("ADMIN")
+                        .requestMatchers("/api/suppliers/*/xbz", "/api/suppliers/*/xbz/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/company/me/**").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/company/me/**").hasRole("ADMIN")
                         .anyRequest().authenticated()
@@ -58,7 +67,8 @@ public class SecurityConfig {
                 .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
                         new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED),
                         request -> request.getRequestURI().substring(request.getContextPath().length())
-                                .matches("/api/users/[^/]+"))
+                                .matches("/api/users/[^/]+|/api/suppliers/[^/]+/xbz/catalog/sync"
+                                        + "|/api/xbz/catalog|/api/catalog|/api/integrations/loja-integrada(?:/test)?"))
                         .defaultAuthenticationEntryPointFor(new Http403ForbiddenEntryPoint(), request -> true))
                 .authenticationProvider(authenticationProvider())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

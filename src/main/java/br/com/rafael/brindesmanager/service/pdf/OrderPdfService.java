@@ -141,7 +141,7 @@ public class OrderPdfService {
 
         PdfPTable table = new PdfPTable(6);
         table.setWidthPercentage(100);
-        table.setWidths(new float[]{1.2f, 2.5f, 3f, 0.8f, 1.4f, 1.4f});
+        table.setWidths(new float[]{1.6f, 2.5f, 2.6f, 0.8f, 1.4f, 1.4f});
 
         addHeaderCell(table, "Ref.");
         addHeaderCell(table, "Produto");
@@ -151,8 +151,8 @@ public class OrderPdfService {
         addHeaderCell(table, "Total");
 
         for (OrderItem item : order.getItems()) {
-            addBodyCell(table, valueOrDash(item.getProduct().getReference()));
-            addBodyCell(table, valueOrDash(item.getProduct().getName()));
+            addBodyCell(table, valueOrDash(item.getProductReference()));
+            addBodyCell(table, valueOrDash(item.getProductName()));
             addBodyCell(table, valueOrDash(item.getCustomDescription()));
             addBodyCell(table, String.valueOf(item.getQuantity()));
             addBodyCell(table, formatCurrency(item.getUnitPrice()));

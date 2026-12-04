@@ -19,9 +19,11 @@ public record ProductRequest(
 
         @NotNull(message = "O preço base é obrigatório")
         @DecimalMin(value = "0.00", message = "O preço base não pode ser negativo")
+        @Digits(integer = 8, fraction = 2, message = "O preço base deve ter no máximo 8 dígitos inteiros e 2 decimais")
         BigDecimal basePrice,
 
         @NotNull(message = "A categoria é obrigatória")
-        Long categoryId
+        Long categoryId,
+        @NotNull Long supplierId
 ) {
 }

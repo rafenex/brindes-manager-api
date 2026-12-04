@@ -30,7 +30,8 @@ build/
 !**/src/test/**/build/
 
 ### VS Code ###
-.vscode/
+.vscode/*
+!.vscode/launch.json
 
 
 
@@ -38,6 +39,7 @@ build/
 .env
 .env.*
 !.env.example
+application-local.properties
 
 ### AWS private keys ###
 *.pem

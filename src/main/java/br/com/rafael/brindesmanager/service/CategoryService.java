@@ -11,8 +11,10 @@ import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.repository.CategoryRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -77,7 +79,7 @@ public class CategoryService {
     public CategoryResponse update(Long id, CategoryRequest request) {
         Long companyId = currentUserService.getCurrentCompanyId();
 
-        Category category = findActiveCategoryById(id);
+        Category category = lockActiveCategory(id);
 
         if (categoryRepository.existsByNormalizedName(companyId, request.name(), id)) {
             throw new BusinessException("Já existe uma categoria com esse nome");
@@ -94,7 +96,11 @@ public class CategoryService {
 
     @Transactional
     public void delete(Long id) {
-        Category category = findActiveCategoryById(id);
+        Category category = lockActiveCategory(id);
+        if (categoryRepository.hasLinkedProducts(category.getCompany().getId(), id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Não é possível inativar a categoria porque ela possui produtos vinculados.");
+        }
 
         category.setActive(false);
         category.setUpdatedAt(LocalDateTime.now());
@@ -102,7 +108,12 @@ public class CategoryService {
         categoryRepository.save(category);
     }
 
-    public Category findActiveCategoryById(Long id) {
+    public Category lockActiveCategory(Long id) {
+        return categoryRepository.findOneByIdAndCompanyIdAndActiveTrue(id, currentUserService.getCurrentCompanyId())
+                .orElseThrow(() -> new NotFoundException("Categoria não encontrada"));
+    }
+
+    private Category findActiveCategoryById(Long id) {
         Long companyId = currentUserService.getCurrentCompanyId();
 
         return categoryRepository
@@ -143,6 +154,7 @@ public class CategoryService {
                 category.getName(),
                 category.getDescription(),
                 category.getActive(),
+                category.getSource(),
                 category.getCreatedAt(),
                 category.getUpdatedAt()
         );

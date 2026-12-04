@@ -10,12 +10,21 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<ApiErrorResponse> handleStatus(ResponseStatusException exception) {
+        var status = exception.getStatusCode();
+        return ResponseEntity.status(status).body(new ApiErrorResponse(
+                LocalDateTime.now(), status.value(), status.toString(),
+                exception.getReason() == null ? List.of() : List.of(exception.getReason())));
+    }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiErrorResponse> handleUnreadableRequest(HttpMessageNotReadableException ex) {
@@ -57,6 +66,10 @@ public class GlobalExceptionHandler {
         for (Throwable cause = ex.getCause(); cause != null; cause = cause.getCause()) {
             if (cause instanceof org.hibernate.exception.ConstraintViolationException violation) {
                 String constraint = violation.getConstraintName();
+                if ("uk_catalog_products_manual_reference".equals(constraint)
+                        || "uk_catalog_variants_manual_reference".equals(constraint)) {
+                    return conflict("Já existe um produto com essa referência");
+                }
                 if ("uk_suppliers_company_active_xbz".equals(constraint)) {
                     return conflict("Já existe um fornecedor XBZ ativo nesta empresa");
                 }

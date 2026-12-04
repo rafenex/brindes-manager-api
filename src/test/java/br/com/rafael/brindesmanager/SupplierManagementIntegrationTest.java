@@ -67,27 +67,13 @@ class SupplierManagementIntegrationTest extends SupplierIntegrationSupport {
     }
 
     @Test
-    void rejectsConflictingChangesAndReusesReleasedSlot() {
+    void integratedSuppliersAreReadOnly() {
         var owner = register();
-        long company = company(owner);
-        String existing = PATH + "/" + seed(company, "Titular", "XBZ", true);
-        String inactive = PATH + "/" + seed(company, "Inativo", "XBZ", false);
-        String manual = PATH + "/" + seed(company, "Manual", "MANUAL", true);
-        assertThat(call(owner, HttpMethod.PUT, existing, request("Titular atualizado", "XBZ"), String.class)
-                .getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(call(owner, HttpMethod.PUT, manual, request("Ignorado", "XBZ"), String.class)
+        String path = PATH + "/" + seed(company(owner), "XBZ", "XBZ", true);
+        assertThat(call(owner, HttpMethod.GET, path, null, String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(call(owner, HttpMethod.PUT, path, request("Alterado", "MANUAL"), String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        assertThat(call(owner, HttpMethod.PATCH, inactive + "/status", Map.of("active", true), String.class)
+        assertThat(call(owner, HttpMethod.PATCH, path + "/status", Map.of("active", false), String.class)
                 .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-        var manualAfter = call(owner, HttpMethod.GET, manual, null, SupplierResponse.class).getBody();
-        var inactiveAfter = call(owner, HttpMethod.GET, inactive, null, SupplierResponse.class).getBody();
-        assertThat(manualAfter.name()).isEqualTo("Manual");
-        assertThat(manualAfter.updatedAt()).isNull();
-        assertThat(inactiveAfter.active()).isFalse();
-        assertThat(inactiveAfter.updatedAt()).isNull();
-        assertThat(call(owner, HttpMethod.PATCH, existing + "/status", Map.of("active", false), String.class)
-                .getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(call(owner, HttpMethod.PATCH, inactive + "/status", Map.of("active", true), String.class)
-                .getStatusCode()).isEqualTo(HttpStatus.OK);
     }
 }

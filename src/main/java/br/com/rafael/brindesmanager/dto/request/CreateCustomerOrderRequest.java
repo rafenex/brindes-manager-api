@@ -37,9 +37,10 @@ public record CreateCustomerOrderRequest(
     public record ProductDraft(@NotBlank String key,
                                @NotBlank @Size(max = 50) String reference,
                                @NotBlank @Size(max = 150) String name,
-                               @NotNull @DecimalMin("0.00") BigDecimal basePrice,
+                               @NotNull @DecimalMin("0.00") @Digits(integer = 8, fraction = 2)
+                               BigDecimal basePrice,
                                @Size(max = 500) String description,
-                               Long categoryId, String categoryDraftKey) {
+                               @NotNull Long supplierId, Long categoryId, String categoryDraftKey) {
         @AssertTrue(message = "Escolha uma categoria existente ou um rascunho")
         public boolean isCategorySelectionValid() {
             return exclusive(categoryId, categoryDraftKey);

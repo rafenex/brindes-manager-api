@@ -1,0 +1,341 @@
+package br.com.rafael.brindesmanager.service;
+
+import br.com.rafael.brindesmanager.dto.request.CreateProductRequest;
+import br.com.rafael.brindesmanager.exception.BusinessException;
+import br.com.rafael.brindesmanager.exception.NotFoundException;
+import br.com.rafael.brindesmanager.exception.ProductReferenceConflictException;
+import br.com.rafael.brindesmanager.repository.CatalogQueryRepository;
+import br.com.rafael.brindesmanager.security.CurrentUserService;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.*;
+import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.math.BigDecimal;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+
+@Service
+@RequiredArgsConstructor
+public class ProductEditorService {
+    private static final TypeReference<List<String>> URLS = new TypeReference<>() {};
+
+    public record Request(@NotBlank @Size(max = 150) String reference, @NotBlank @Size(max = 250) String name,
+                          @Size(max = 16000) String description, Long categoryId, Long supplierId, @Size(max = 100) String newCategoryName,
+                          @DecimalMin("0.00") @Digits(integer = 16, fraction = 2) BigDecimal salePrice,
+                          @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal sourcePrice,
+                          @NotNull @Size(max = 30) List<String> imageUrls,
+                          Long simpleVariantId, @PositiveOrZero Long simpleStock, String revision,
+                          @NotNull @Size(max = 25000) List<@NotNull @Valid VariantRequest> variants) {}
+
+    public record VariantRequest(Long id, @Size(max = 150) String reference, @Size(max = 100) String color,
+                                 @Size(max = 100) String size, @PositiveOrZero Long stock,
+                                 @NotNull @Size(max = 30) List<String> imageUrls, @Size(max = 100) String commercialName) {}
+
+    public record Variant(long id, String reference, String color, String size, Long stock, BigDecimal sourcePrice,
+                          boolean integrated, List<String> imageUrls, String commercialName) {}
+
+    public record Product(long id, String source, String reference, String name, String description, Long categoryId, Long supplierId,
+                          BigDecimal salePrice, BigDecimal sourcePrice, BigDecimal markupPercent,
+                          List<String> imageUrls, Variant simpleVariant, List<Variant> variants,
+                          String revision) {}
+
+    private record Row(long id, String source, String reference, String name, String description, Long categoryId, Long supplierId,
+                       BigDecimal salePrice, String imageUrls, String updatedAt) {}
+    private record Option(Variant variant, boolean simple) {}
+
+    private final JdbcTemplate jdbc;
+    private final ObjectMapper mapper;
+    private final CurrentUserService currentUser;
+    private final CategoryService categories;
+    private final ManualProductService manualProducts;
+    private final CatalogPricingService pricing;
+    private final SupplierService suppliers;
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Product read(long id) {
+        return read(currentUser.getCurrentCompanyId(), id);
+    }
+
+    @Transactional
+    public Product create(Request request) {
+        if (request.simpleVariantId() != null || request.variants().stream().anyMatch(v -> v.id() != null)) {
+            throw new BusinessException("Um novo produto aceita apenas novas variações");
+        }
+        requireManualFields(request);
+        if (request.categoryId() != null && clean(request.newCategoryName()) != null) {
+            throw new BusinessException("Selecione uma categoria ou informe um nome novo");
+        }
+        long company = currentUser.getCurrentCompanyId();
+        pricing.lockCompany(company);
+        String newCategory = clean(request.newCategoryName());
+        var created = manualProducts.create(new CreateProductRequest(request.reference().strip(), request.name().strip(),
+                request.description(), request.salePrice(), request.supplierId(), request.categoryId(), newCategory));
+        long id = jdbc.queryForObject("select product_id from catalog_variants where id = ?", Long.class, created.id());
+        return save(company, id, new Request(request.reference(), request.name(), request.description(),
+                created.categoryId(), request.supplierId(), null, request.salePrice(), request.sourcePrice(), request.imageUrls(),
+                request.variants().isEmpty() ? created.id() : null, request.simpleStock(), null, request.variants()), true);
+    }
+
+    @Transactional
+    public Product update(long id, Request request) {
+        return save(currentUser.getCurrentCompanyId(), id, request, false);
+    }
+
+    private Product save(long company, long id, Request request, boolean creating) {
+        pricing.lockCompany(company);
+        Row current = product(company, id, true);
+        var existing = options(company, id, current.reference());
+        if (!creating && !revision(current, existing).equals(request.revision())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "O produto mudou. Recarregue o formulário antes de salvar.");
+        }
+        boolean manual = "MANUAL".equals(current.source());
+        if (manual) {
+            requireManualFields(request);
+        }
+        long supplier = manual ? suppliers.requireActiveSupplier(company, request.supplierId()) : current.supplierId();
+        Long categoryId = resolveCategory(request, current.categoryId());
+        String reference = request.reference().strip();
+        String name = request.name().strip();
+        String gallery = encodeUrls(request.imageUrls());
+        if (manual) {
+            try {
+                jdbc.update("""
+                        update catalog_products set reference = ?, name = ?, description = ?, category_id = ?, updated_at = now()
+                        where id = ? and owner_company_id = ?
+                        """, reference, name, request.description(), categoryId, id, company);
+            } catch (DuplicateKeyException conflict) {
+                throw new ProductReferenceConflictException(reference);
+            }
+        }
+        jdbc.update("""
+                update catalog_company_products
+                set supplier_id = ?, display_reference = ?, display_name = ?,
+                    display_description = case when ? then null when ? then ? else display_description end, category_id = ?,
+                    category_overridden = case when category_id is distinct from ? then true else category_overridden end,
+                    sale_price = ?, markup_percent = case when sale_price is distinct from ? then null else markup_percent end,
+                    image_urls = cast(? as jsonb), updated_at = now()
+                where company_id = ? and product_id = ?
+                """, supplier, manual ? null : reference, manual ? null : name, manual,
+                !Objects.equals(Objects.toString(current.description(), ""), Objects.toString(request.description(), "")),
+                Objects.toString(request.description(), ""),
+                manual ? null : categoryId, manual ? null : categoryId, request.salePrice(), request.salePrice(), gallery, company, id);
+
+        Map<Long, Option> byId = existing.stream()
+                .collect(Collectors.toMap(option -> option.variant().id(), Function.identity()));
+        var keep = new HashSet<Long>();
+        var requestedReferences = new HashSet<String>();
+        if (request.variants().isEmpty()) {
+            Option simple = request.simpleVariantId() == null
+                    ? existing.stream().filter(Option::simple).findFirst().orElse(null)
+                    : requireOption(request.simpleVariantId(), byId);
+            long variantId = simple == null ? addOption(company, id) : simple.variant().id();
+            keep.add(variantId);
+            if (simple != null && simple.variant().integrated()) {
+                jdbc.update("update catalog_company_variants set simple = true where company_id = ? and variant_id = ?",
+                        company, variantId);
+            } else {
+                editOption(company, variantId, true, false, null, null, null, request.simpleStock(), "[]", null);
+            }
+        } else {
+            for (VariantRequest variant : request.variants()) {
+                String variantReference = clean(variant.reference());
+                if (variantReference != null && !requestedReferences.add(variantReference.toLowerCase(Locale.ROOT))) {
+                    throw new BusinessException("Informe referências diferentes para as variações do produto");
+                }
+                Option option = variant.id() == null ? null : requireOption(variant.id(), byId);
+                long variantId = option == null ? addOption(company, id) : option.variant().id();
+                if (!keep.add(variantId)) {
+                    throw new BusinessException("Uma variação foi informada mais de uma vez");
+                }
+                editOption(company, variantId, false, option != null && option.variant().integrated(), variantReference,
+                        clean(variant.color()), clean(variant.size()), variant.stock(), encodeUrls(variant.imageUrls()),
+                        clean(variant.commercialName()));
+            }
+        }
+        for (Option option : existing) {
+            if (!keep.contains(option.variant().id())) {
+                jdbc.update("update catalog_company_variants set hidden = true where company_id = ? and variant_id = ?",
+                        company, option.variant().id());
+            }
+        }
+        if (manual) {
+            jdbc.update("""
+                    update catalog_company_variants cv set source_price = ?
+                    from catalog_variants v
+                    where cv.company_id = ? and cv.variant_id = v.id and v.product_id = ?
+                      and v.external_code is null and not cv.hidden
+                    """, request.sourcePrice(), company, id);
+        }
+        return read(company, id);
+    }
+
+    private void requireManualFields(Request request) {
+        if (request.categoryId() == null && clean(request.newCategoryName()) == null) {
+            throw new BusinessException("Selecione uma categoria para o produto");
+        }
+        if (request.salePrice() == null) {
+            throw new BusinessException("Informe o preço de venda do produto");
+        }
+    }
+
+    private Long resolveCategory(Request request, Long current) {
+        String name = clean(request.newCategoryName());
+        if (name != null) {
+            if (request.categoryId() != null) {
+                throw new BusinessException("Selecione uma categoria ou informe um nome novo");
+            }
+            return categories.createForProduct(name).getId();
+        }
+        Long id = request.categoryId();
+        if (id != null && !id.equals(current)) {
+            categories.lockActiveCategory(id);
+        }
+        return id;
+    }
+
+    private Option requireOption(Long id, Map<Long, Option> options) {
+        Option option = options.get(id);
+        if (option == null) {
+            throw new NotFoundException("Variação não encontrada neste produto");
+        }
+        return option;
+    }
+
+    private long addOption(long company, long product) {
+        long id = jdbc.queryForObject("""
+                insert into catalog_variants (product_id, owner_company_id, reference)
+                values (?, ?, ?) returning id
+                """, Long.class, product, company, UUID.randomUUID().toString());
+        jdbc.update("""
+                insert into catalog_company_variants (company_id, variant_id, confirmation_status)
+                values (?, ?, 'PRESENT')
+                """, company, id);
+        return id;
+    }
+
+    private void editOption(long company, long id, boolean simple, boolean integrated, String reference,
+                            String color, String size, Long stock, String urls, String commercialName) {
+        jdbc.update("""
+                update catalog_company_variants
+                set simple = ?, edited = true, display_reference = ?, color = ?, size = ?,
+                    image_urls = cast(? as jsonb), commercial_name = ?,
+                    source_stock = case when ? then source_stock else ? end,
+                    stock_reported_in_latest = case when ? then stock_reported_in_latest else ? end
+                where company_id = ? and variant_id = ?
+                """, simple, reference, color, size, urls, commercialName, integrated, stock, integrated, stock != null, company, id);
+    }
+
+    private Product read(long company, long id) {
+        Row product = product(company, id, false);
+        var options = options(company, id, product.reference());
+        Option simple = options.size() == 1 && (options.getFirst().simple()
+                || (options.getFirst().variant().integrated() && options.getFirst().variant().color() == null
+                    && options.getFirst().variant().size() == null)) ? options.getFirst() : null;
+        List<String> images = product.imageUrls() == null
+                ? options.stream().map(Option::variant).map(Variant::imageUrls).filter(urls -> !urls.isEmpty())
+                    .findFirst().map(urls -> List.of(urls.getFirst())).orElse(List.of())
+                : decodeUrls(product.imageUrls(), null);
+        BigDecimal origin = options.stream().map(Option::variant).map(Variant::sourcePrice)
+                .filter(java.util.Objects::nonNull).max(BigDecimal::compareTo).orElse(null);
+        return new Product(id, product.source(), product.reference(), product.name(), product.description(),
+                product.categoryId(), product.supplierId(), product.salePrice(), origin, CatalogPricingService.calculateMarkup(origin, product.salePrice()),
+                images, simple == null ? null : simple.variant(),
+                simple == null ? options.stream().map(Option::variant).toList() : List.of(), revision(product, options));
+    }
+
+    private Row product(long company, long id, boolean lock) {
+        return jdbc.query("""
+                select p.id, p.source, coalesce(cp.display_reference, p.reference) as reference,
+                       coalesce(cp.display_name, p.name, p.reference) as name,
+                       """ + CatalogQueryRepository.PRODUCT_DESCRIPTION + """
+                       as description,
+                       coalesce(cp.category_id, p.category_id) as category_id, cp.supplier_id, cp.sale_price, cp.image_urls, cp.updated_at
+                from catalog_company_products cp join catalog_products p on p.id = cp.product_id
+                where cp.company_id = ? and p.id = ? and p.active
+                  and (p.owner_company_id = cp.company_id or p.owner_company_id is null)
+                """ + (lock ? " for update of cp" : ""), (rs, row) -> new Row(rs.getLong("id"), rs.getString("source"),
+                rs.getString("reference"), rs.getString("name"), rs.getString("description"),
+                rs.getObject("category_id", Long.class), rs.getLong("supplier_id"), rs.getBigDecimal("sale_price"), rs.getString("image_urls"),
+                rs.getString("updated_at")),
+                company, id).stream().findFirst().orElseThrow(() -> new NotFoundException("Produto não encontrado"));
+    }
+
+    private List<Option> options(long company, long id, String productReference) {
+        return jdbc.query("""
+                select v.id, v.external_code is not null as integrated, cv.simple,
+                       case when cv.edited then cv.display_reference else v.reference end as reference,
+                       case when cv.edited then cv.color else v.primary_color end as color,
+                       cv.size, cv.source_price, cv.image_urls, v.image_url, cv.commercial_name,
+                       case when cv.confirmation_status = 'CONFIRMED_ABSENT' then 0
+                            when cv.stock_reported_in_latest then greatest(cv.source_stock, 0) end as stock
+                from catalog_variants v join catalog_company_variants cv on cv.variant_id = v.id
+                where cv.company_id = ? and v.product_id = ? and v.active and not cv.hidden
+                order by cv.simple, v.id
+                """, (rs, row) -> new Option(new Variant(rs.getLong("id"),
+                rs.getBoolean("simple") ? productReference : rs.getString("reference"), rs.getString("color"),
+                rs.getString("size"), rs.getObject("stock", Long.class), rs.getBigDecimal("source_price"),
+                rs.getBoolean("integrated"), decodeUrls(rs.getString("image_urls"), rs.getString("image_url")),
+                rs.getString("commercial_name")),
+                rs.getBoolean("simple")), company, id);
+    }
+
+    private String revision(Row product, List<Option> options) {
+        String snapshot = product.id() + "/" + product.updatedAt() + "/" + product.salePrice() + "/"
+                + options.stream().map(option -> option.variant().id()).toList();
+        return UUID.nameUUIDFromBytes(snapshot.getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
+    private String encodeUrls(List<String> urls) {
+        var unique = new HashSet<String>();
+        for (String url : urls) {
+            try {
+                URI uri = URI.create(url);
+                if (!("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
+                        || uri.getHost() == null || uri.getUserInfo() != null || url.length() > 2048 || !unique.add(url)) {
+                    throw new IllegalArgumentException();
+                }
+            } catch (IllegalArgumentException | NullPointerException ex) {
+                throw new BusinessException("Use URLs HTTP ou HTTPS válidas e sem duplicatas em cada galeria");
+            }
+        }
+        try {
+            return mapper.writeValueAsString(urls);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private List<String> decodeUrls(String value, String origin) {
+        if (value == null) {
+            return origin == null ? List.of() : List.of(origin);
+        }
+        try {
+            return mapper.readValue(value, URLS);
+        } catch (JsonProcessingException ex) {
+            throw new IllegalStateException(ex);
+        }
+    }
+
+    private String clean(String value) {
+        return value == null || value.isBlank() ? null : value.strip();
+    }
+}

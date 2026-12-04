@@ -28,8 +28,10 @@ public class CustomerService {
     }
 
     Customer createCustomer(CustomerRequest request) {
-        AppUser user = currentUserService.getCurrentUser();
+        return createCustomer(request, currentUserService.getCurrentUser());
+    }
 
+    Customer createCustomer(CustomerRequest request, AppUser user) {
         Customer customer = Customer.builder()
                 .name(request.name())
                 .companyName(request.companyName())
@@ -109,7 +111,7 @@ public class CustomerService {
         return findActiveCustomerByIdAndCompany(id, companyId);
     }
 
-    private Customer findActiveCustomerByIdAndCompany(Long id, Long companyId) {
+    Customer findActiveCustomerByIdAndCompany(Long id, Long companyId) {
         return customerRepository
                 .findByIdAndCompanyIdAndActiveTrue(id, companyId)
                 .orElseThrow(() -> new NotFoundException("Cliente não encontrado"));

@@ -22,19 +22,25 @@ public class OrderItem {
     @JoinColumn(name = "order_id", nullable = false)
     private CustomerOrder order;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "product_id", nullable = false)
-    private Product product;
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "catalog_variant_id", nullable = false)
+    private CatalogVariant catalogVariant;
+
+    @Column(name = "product_reference", columnDefinition = "text")
+    private String productReference;
+
+    @Column(name = "product_name", columnDefinition = "text")
+    private String productName;
 
     @Column(nullable = false)
     private Integer quantity;
 
-    @Column(precision = 12, scale = 2)
+    @Column(name = "unit_price", precision = 18, scale = 2)
     private BigDecimal unitPrice;
 
-    @Column(precision = 12, scale = 2)
+    @Column(name = "total_price", precision = 28, scale = 2)
     private BigDecimal totalPrice;
 
-    @Column(length = 500)
+    @Column(name = "custom_description", length = 500)
     private String customDescription;
 }

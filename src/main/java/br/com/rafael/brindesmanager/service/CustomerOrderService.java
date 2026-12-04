@@ -6,29 +6,33 @@ import br.com.rafael.brindesmanager.dto.request.UpdateOrderStatusRequest;
 import br.com.rafael.brindesmanager.dto.response.CustomerOrderResponse;
 import br.com.rafael.brindesmanager.dto.response.OrderItemResponse;
 import br.com.rafael.brindesmanager.entity.AppUser;
+import br.com.rafael.brindesmanager.entity.CatalogVariant;
 import br.com.rafael.brindesmanager.entity.Category;
 import br.com.rafael.brindesmanager.entity.Customer;
 import br.com.rafael.brindesmanager.entity.CustomerOrder;
 import br.com.rafael.brindesmanager.entity.OrderItem;
-import br.com.rafael.brindesmanager.entity.Product;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.CategoryNameConflictException;
 import br.com.rafael.brindesmanager.exception.ProductReferenceConflictException;
+import br.com.rafael.brindesmanager.repository.CatalogVariantRepository;
 import br.com.rafael.brindesmanager.repository.CustomerOrderRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.HashMap;
-import java.util.LinkedHashMap;
-import java.util.HashSet;
 import java.util.Objects;
 import java.util.function.Function;
 
@@ -36,38 +40,60 @@ import java.util.function.Function;
 @RequiredArgsConstructor
 public class CustomerOrderService {
 
+    private record Snapshot(String reference, String name) {}
+
     private final CustomerOrderRepository customerOrderRepository;
     private final CurrentUserService currentUserService;
     private final CustomerService customerService;
-    private final ProductService productService;
+    private final ManualProductService manualProductService;
     private final CategoryService categoryService;
+    private final CatalogVariantRepository variants;
+    private final CatalogPricingService pricing;
+    private final JdbcTemplate jdbc;
 
     @Transactional
     public CustomerOrderResponse create(CreateCustomerOrderRequest request) {
-        AppUser user = currentUserService.getCurrentUser();
+        return create(request, currentUserService.getCurrentUser(), false);
+    }
 
+    CustomerOrderResponse createStoreBudget(CreateCustomerOrderRequest request, AppUser user) {
+        return create(request, user, true);
+    }
+
+    private CustomerOrderResponse create(CreateCustomerOrderRequest request, AppUser user, boolean imported) {
+        long company = user.getCompany().getId();
         Customer customer = request.customerDraft() != null
-                ? customerService.createCustomer(request.customerDraft())
-                : customerService.findActiveCustomerByIdAndCurrentUser(request.customerId());
+                ? customerService.createCustomer(request.customerDraft(), user)
+                : customerService.findActiveCustomerByIdAndCompany(request.customerId(), company);
 
         CustomerOrder order = CustomerOrder.builder()
-                .code(generateOrderCode())
+                .code(imported ? "LI-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 26) : generateOrderCode())
+                .origin(imported ? "LOJA_INTEGRADA" : "MANUAL")
+                .unread(imported)
                 .customer(customer)
                 .user(user)
                 .company(user.getCompany())
                 .notes(request.notes())
                 .build();
 
-        Map<String, Product> products = createCatalog(request.items(), request.productDrafts(), request.categoryDrafts());
+        if (!imported && request.items().stream().anyMatch(item -> item.unitPrice() != null)) {
+            pricing.lockCompany(company);
+        }
+        Map<String, ManualProductService.ResolvedVariant> products =
+                createCatalog(request.items(), request.productDrafts(), request.categoryDrafts());
         for (var item : request.items()) {
-            Product product = item.productId() == null ? products.get(item.productDraftKey())
-                    : productService.findActiveProductById(item.productId());
-            addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription());
+            ManualProductService.ResolvedVariant product = item.productId() == null
+                    ? products.get(item.productDraftKey())
+                    : resolveVariant(company, item.productId(), true);
+            if (!imported) pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
+            addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription(),
+                    product.reference(), product.name());
         }
         return saveOrder(order);
     }
 
-    private Map<String, Product> createCatalog(List<CreateCustomerOrderRequest.Item> items,
+    private Map<String, ManualProductService.ResolvedVariant> createCatalog(
+            List<CreateCustomerOrderRequest.Item> items,
             List<CreateCustomerOrderRequest.ProductDraft> productDrafts,
             List<CreateCustomerOrderRequest.CategoryDraft> categoryDrafts) {
         var products = indexDrafts(productDrafts, CreateCustomerOrderRequest.ProductDraft::key);
@@ -80,18 +106,19 @@ public class CustomerOrderService {
         }
 
         Map<String, Category> createdCategories = new HashMap<>();
-        Map<String, Product> createdProducts = new HashMap<>();
+        Map<String, ManualProductService.ResolvedVariant> createdProducts = new HashMap<>();
         for (var entry : products.entrySet()) {
             var draft = entry.getValue();
             Category category = draft.categoryId() != null
-                    ? categoryService.findActiveCategoryById(draft.categoryId())
+                    ? categoryService.lockActiveCategory(draft.categoryId())
                     : createdCategories.computeIfAbsent(draft.categoryDraftKey(),
                             key -> createCategory(categories.get(key).name()));
             try {
-                createdProducts.put(entry.getKey(), productService.createForOrder(
-                        draft.reference(), draft.name(), draft.description(), draft.basePrice(), category));
+                createdProducts.put(entry.getKey(), manualProductService.createForOrder(
+                        draft.reference(), draft.name(), draft.description(), draft.basePrice(), draft.supplierId(), category));
             } catch (DataIntegrityViolationException ex) {
-                if (isConstraint(ex, "uk_products_company_reference")) {
+                if (isConstraint(ex, "uk_catalog_products_manual_reference")
+                        || isConstraint(ex, "uk_catalog_variants_manual_reference")) {
                     throw new ProductReferenceConflictException(draft.reference());
                 }
                 throw ex;
@@ -148,7 +175,20 @@ public class CustomerOrderService {
     public CustomerOrderResponse findById(Long id) {
         CustomerOrder order = findActiveOrderByIdAndCurrentUser(id);
 
-        return toResponse(order);
+        String message = "LOJA_INTEGRADA".equals(order.getOrigin()) ? jdbc.query("""
+                select nullif(btrim(draft->>'message'),'') from store_quotes where company_id=? and order_id=?
+                """, (row, n) -> row.getString(1), order.getCompany().getId(), id)
+                .stream().filter(Objects::nonNull).findFirst().orElse(null) : null;
+        return toResponse(order, message);
+    }
+
+    @Transactional
+    public void setUnread(long id, boolean unread) {
+        long company = currentUserService.getCurrentCompanyId();
+        int updated = jdbc.update("""
+                update customer_orders set unread=? where id=? and company_id=? and active and origin='LOJA_INTEGRADA'
+                """, unread, id, company);
+        if (updated == 0) throw new NotFoundException("Orçamento da Loja Integrada não encontrado.");
     }
 
     @Transactional
@@ -164,7 +204,13 @@ public class CustomerOrderService {
                         request.customerId()
                 );
 
-        Map<String, Product> products = createCatalog(request.items(), request.productDrafts(), request.categoryDrafts());
+        long company = currentUserService.getCurrentCompanyId();
+        if (request.items().stream().anyMatch(item -> item.unitPrice() != null)) {
+            pricing.lockCompany(company);
+        }
+        Map<String, ManualProductService.ResolvedVariant> products =
+                createCatalog(request.items(), request.productDrafts(), request.categoryDrafts());
+        Map<Long, Deque<Snapshot>> previous = snapshotsByVariant(order.getItems());
         order.setCustomer(customer);
         order.setNotes(request.notes());
         order.setUpdatedAt(LocalDateTime.now());
@@ -172,17 +218,60 @@ public class CustomerOrderService {
         order.clearItems();
 
         for (var item : request.items()) {
-            Product product = item.productId() == null ? products.get(item.productDraftKey())
-                    : productService.findByProductId(item.productId());
-            addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription());
+            ManualProductService.ResolvedVariant product = item.productId() == null
+                    ? products.get(item.productDraftKey())
+                    : resolveVariant(company, item.productId(),
+                            !previous.containsKey(item.productId()));
+            Snapshot snapshot = nextSnapshot(previous, product);
+            if ("MANUAL".equals(order.getOrigin())) pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
+            addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription(),
+                    snapshot.reference(), snapshot.name());
         }
         return saveOrder(order);
     }
 
-    private void addItem(CustomerOrder order, Product product, Integer quantity,
-                         BigDecimal unitPrice, String description) {
-        order.addItem(OrderItem.builder().product(product).quantity(quantity).unitPrice(unitPrice)
-                .totalPrice(calculateItemTotal(quantity, unitPrice)).customDescription(description).build());
+    private ManualProductService.ResolvedVariant resolveVariant(long company, long id, boolean activeOnly) {
+        CatalogVariant variant = variants.findForOrder(company, id, activeOnly)
+                .orElseThrow(() -> new NotFoundException("Produto não encontrado"));
+        var label = variants.orderLabel(company, id);
+        return new ManualProductService.ResolvedVariant(variant, label.getReference(), label.getName());
+    }
+
+    private Map<Long, Deque<Snapshot>> snapshotsByVariant(List<OrderItem> items) {
+        Map<Long, Deque<Snapshot>> snapshots = new HashMap<>();
+        for (OrderItem item : items) {
+            snapshots.computeIfAbsent(item.getCatalogVariant().getId(), key -> new ArrayDeque<>())
+                    .addLast(new Snapshot(item.getProductReference(), item.getProductName()));
+        }
+        return snapshots;
+    }
+
+    private Snapshot nextSnapshot(Map<Long, Deque<Snapshot>> snapshots,
+                                  ManualProductService.ResolvedVariant product) {
+        Deque<Snapshot> queue = snapshots.get(product.variant().getId());
+        if (queue == null || queue.isEmpty()) {
+            return new Snapshot(product.reference(), product.name());
+        }
+        Snapshot previous = queue.removeFirst();
+        if (queue.isEmpty()) {
+            snapshots.remove(product.variant().getId());
+        }
+        return new Snapshot(
+                previous.reference() != null ? previous.reference() : product.reference(),
+                previous.name() != null ? previous.name() : product.name());
+    }
+
+    private void addItem(CustomerOrder order, ManualProductService.ResolvedVariant product, Integer quantity,
+                         BigDecimal unitPrice, String description, String reference, String name) {
+        order.addItem(OrderItem.builder()
+                .catalogVariant(product.variant())
+                .productReference(reference)
+                .productName(name)
+                .quantity(quantity)
+                .unitPrice(unitPrice)
+                .totalPrice(calculateItemTotal(quantity, unitPrice))
+                .customDescription(description)
+                .build());
     }
 
     private CustomerOrderResponse saveOrder(CustomerOrder order) {
@@ -262,6 +351,10 @@ public class CustomerOrderService {
     }
 
     private CustomerOrderResponse toResponse(CustomerOrder order) {
+        return toResponse(order, null);
+    }
+
+    private CustomerOrderResponse toResponse(CustomerOrder order, String customerMessage) {
 
         List<OrderItemResponse> items = order.getItems()
                 .stream()
@@ -276,8 +369,11 @@ public class CustomerOrderService {
                 order.getCustomer().getCompanyName(),
                 order.getUser().getId(),
                 order.getStatus().name(),
+                order.getOrigin(),
+                order.isUnread(),
                 order.getTotalAmount(),
                 order.getNotes(),
+                customerMessage,
                 order.getActive(),
                 order.getCreatedAt(),
                 order.getUpdatedAt(),
@@ -286,11 +382,12 @@ public class CustomerOrderService {
     }
 
     private OrderItemResponse toItemResponse(OrderItem item) {
+        CatalogVariant variant = item.getCatalogVariant();
         return new OrderItemResponse(
                 item.getId(),
-                item.getProduct().getId(),
-                item.getProduct().getReference(),
-                item.getProduct().getName(),
+                variant.getId(),
+                item.getProductReference(),
+                item.getProductName(),
                 item.getQuantity(),
                 item.getUnitPrice(),
                 item.getTotalPrice(),

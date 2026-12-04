@@ -37,7 +37,14 @@ public class CustomerOrder {
     @Column(nullable = false, length = 30)
     private OrderStatus status;
 
-    @Column(precision = 12, scale = 2)
+    @Column(nullable = false, length = 20)
+    @Builder.Default
+    private String origin = "MANUAL";
+
+    @Column(nullable = false, updatable = false)
+    private boolean unread;
+
+    @Column(precision = 38, scale = 2)
     private BigDecimal totalAmount;
 
     @Column(length = 1000)
@@ -51,6 +58,7 @@ public class CustomerOrder {
             cascade = CascadeType.ALL,
             orphanRemoval = true
     )
+    @OrderBy("id ASC")
     @Builder.Default
     private List<OrderItem> items = new ArrayList<>();
 

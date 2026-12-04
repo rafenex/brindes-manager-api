@@ -4,8 +4,9 @@ import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.entity.Company;
 import br.com.rafael.brindesmanager.entity.Customer;
 import br.com.rafael.brindesmanager.entity.CustomerOrder;
+import br.com.rafael.brindesmanager.entity.CatalogProduct;
+import br.com.rafael.brindesmanager.entity.CatalogVariant;
 import br.com.rafael.brindesmanager.entity.OrderItem;
-import br.com.rafael.brindesmanager.entity.Product;
 import br.com.rafael.brindesmanager.enums.OrderStatus;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.service.CustomerOrderService;
@@ -115,9 +116,10 @@ class OrderPdfServiceTest {
 
     @Test
     void displaysPendingPriceAndTotalsAlongsideKnownValues() throws Exception {
-        Product product = Product.builder().name("Caneca").reference("CAN").build();
-        order.addItem(OrderItem.builder().product(product).quantity(1).build());
-        order.addItem(OrderItem.builder().product(product).quantity(2)
+        CatalogProduct product = CatalogProduct.builder().name("Caneca").reference("CAN").source("MANUAL").build();
+        CatalogVariant variant = CatalogVariant.builder().product(product).name("Caneca").reference("CAN").build();
+        order.addItem(OrderItem.builder().catalogVariant(variant).productReference("CAN").productName("Caneca").quantity(1).build());
+        order.addItem(OrderItem.builder().catalogVariant(variant).productReference("CAN").productName("Caneca").quantity(2)
                 .unitPrice(BigDecimal.TEN).totalPrice(BigDecimal.valueOf(20)).build());
         order.setTotalAmount(null);
 

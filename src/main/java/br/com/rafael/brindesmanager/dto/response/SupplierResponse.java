@@ -14,6 +14,7 @@ public record SupplierResponse(
         String notes,
         SupplierIntegrationType integrationType,
         Boolean active,
+        boolean hasProducts,
         LocalDateTime createdAt,
         LocalDateTime updatedAt
 ) {

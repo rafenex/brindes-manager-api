@@ -4,15 +4,17 @@ import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.entity.Customer;
 import br.com.rafael.brindesmanager.entity.CustomerOrder;
 import br.com.rafael.brindesmanager.enums.OrderStatus;
+import br.com.rafael.brindesmanager.repository.CatalogVariantRepository;
 import br.com.rafael.brindesmanager.repository.CustomerOrderRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import br.com.rafael.brindesmanager.security.CustomUserDetailsService;
 import br.com.rafael.brindesmanager.security.JwtAuthenticationFilter;
 import br.com.rafael.brindesmanager.security.JwtService;
 import br.com.rafael.brindesmanager.security.SecurityConfig;
+import br.com.rafael.brindesmanager.service.CatalogPricingService;
 import br.com.rafael.brindesmanager.service.CustomerOrderService;
 import br.com.rafael.brindesmanager.service.CustomerService;
-import br.com.rafael.brindesmanager.service.ProductService;
+import br.com.rafael.brindesmanager.service.ManualProductService;
 import br.com.rafael.brindesmanager.service.pdf.OrderPdfService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -41,12 +43,15 @@ class OrderStatusMvcIntegrationTest {
     @Autowired MockMvc mvc;
     @MockitoBean CustomerOrderRepository orders;
     @MockitoBean CustomerService customers;
-    @MockitoBean ProductService products;
+    @MockitoBean ManualProductService products;
+    @MockitoBean CatalogVariantRepository variants;
+    @MockitoBean CatalogPricingService pricing;
     @MockitoBean br.com.rafael.brindesmanager.service.CategoryService categories;
     @MockitoBean CurrentUserService currentUser;
     @MockitoBean JwtService jwtService;
     @MockitoBean CustomUserDetailsService userDetailsService;
     @MockitoBean OrderPdfService pdfService;
+    @MockitoBean org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @ParameterizedTest
     @EnumSource(value = OrderStatus.class, names = "PAID", mode = EnumSource.Mode.EXCLUDE)
