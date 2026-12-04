@@ -25,7 +25,7 @@ Procedimento para uma janela aprovada. O alvo é somente o banco definido em `DB
    Interromper se qualquer comando, o teste de restauração ou a conferência falhar. [pg_dump](https://www.postgresql.org/docs/16/app-pgdump.html) · [pg_restore](https://www.postgresql.org/docs/16/app-pgrestore.html)
 
 3. Em conexão administrativa ao banco de manutenção `postgres`, confirmar novamente o nome do banco alvo. Renomear **apenas** esse banco para um nome de retenção único previamente aprovado, usando identificadores SQL corretamente escapados. Criar um banco vazio com o nome original, o mesmo proprietário e as mesmas definições de acesso e locale. Conservar o banco anterior para rollback. Nenhum volume, role ou outro banco deve ser removido.
-4. Subir a versão aprovada da API pela janela de deploy. Conferir no log a aplicação das migrações V1–V41 e consultar `flyway_schema_history`, exigindo V41 com sucesso e nenhuma migração com falha. O Hibernate usa `ddl-auto=validate`. Validar também a autenticação e o cadastro da empresa. O Flyway recria o esquema, enquanto empresas, usuários, credenciais e dados comerciais requerem cadastro ou recuperação aprovada.
+4. Subir a versão aprovada da API pela janela de deploy. Conferir no log a aplicação das migrações V1–V42 e consultar `flyway_schema_history`, exigindo V42 com sucesso e nenhuma migração com falha. O Hibernate usa `ddl-auto=validate`. Validar também a autenticação e o cadastro da empresa. O Flyway recria o esquema, enquanto empresas, usuários, credenciais e dados comerciais requerem cadastro ou recuperação aprovada.
 5. Em caso de falha, bloquear acesso, parar a API, reservar o banco novo com outro nome e devolver ao banco retido o nome original. Retomar a imagem anterior com a configuração preservada. Se o banco retido estiver indisponível, restaurar o dump no alvo confirmado. Revalidar API e frontend antes de liberar a operação.
 
 ## Recuperação de vínculos da Loja Integrada
@@ -35,3 +35,16 @@ Procedimento para uma janela aprovada. O alvo é somente o banco definido em `DB
 3. Após aprovar a prévia, gravar apenas os vínculos locais numa transação, com as chaves locais novas, os IDs externos confirmados e o estado correspondente. Preservar os IDs e URLs da loja. Validar unicidade, tenant e integridade referencial. Não reaproveitar locks, filas ou checkpoints em andamento sem reconciliação.
 4. Comparar os totais com o inventário original e verificar uma amostra de pais, variações, imagens e produtos retirados. Manter ações de escrita externas bloqueadas até a conferência. Não usar publicação em lote para reconstruir vínculos. O serviço trata um SKU externo já existente sem vínculo confiável como conflito, e a importação de um produto externo no catálogo não religará automaticamente seu registro XBZ ou manual.
 5. Antes de habilitar a consulta Gmail, decidir se o histórico de deduplicação será recuperado ou se a operação começará com um corte operacional aprovado. Um banco vazio perde os IDs de mensagens processadas e pode importar novamente solicitações anteriores à janela.
+
+## OAuth do Gmail na EC2
+
+O Nginx versionado atende por HTTP na porta 80 com `server_name _`. Antes de habilitar o Gmail, confirmar o domínio público real de DEV e disponibilizar HTTPS. O mesmo host público deve servir o frontend e encaminhar `/api/` para a API. Conferir que o proxy transmite o esquema HTTPS real e que a API o reconhece para enviar o cookie OAuth com `Secure`.
+
+| Configuração no ambiente do contêiner da API | Valor |
+| --- | --- |
+| `APP_GMAIL_CALLBACK_URI` | `https://<domínio-dev>/api/integrations/gmail/oauth/callback` |
+| `APP_GMAIL_UI_URL` | `https://<domínio-dev>/integrations` |
+| `APP_GMAIL_AUTO_SYNC_ENABLED` | `false` durante a janela. Habilitar apenas após revisar a deduplicação e ativar a consulta automática para a empresa desejada. |
+| `APP_XBZ_ENCRYPTION_KEY` | Chave de criptografia já utilizada na instalação, mantida no ambiente protegido. |
+
+Registrar a URI de callback exata no cliente OAuth Web do Google Cloud, incluindo HTTPS e caminho. Configurar Client ID e Client Secret pelo card Gmail da empresa. O escopo continua `gmail.readonly`. O Compose DEV versionado já repassa a chave de criptografia, mas as três variáveis Gmail precisam ser repassadas explicitamente ao serviço `api` por configuração aprovada. Defini-las apenas no ambiente do host não basta. Após a janela, conferir que a autorização usa o callback DEV e retorna a `/integrations` no mesmo domínio. [OAuth para aplicações web](https://developers.google.com/identity/protocols/oauth2/web-server)
