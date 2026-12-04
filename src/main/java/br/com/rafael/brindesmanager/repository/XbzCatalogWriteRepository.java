@@ -175,19 +175,26 @@ public class XbzCatalogWriteRepository {
             statement.setLong(1, company);
             statement.setString(2, name);
         });
-        jdbc.batchUpdate("""
-                update catalog_company_products cp
-                set category_id = c.id, updated_at = now()
-                from catalog_products p
-                left join categories c on c.company_id = ? and lower(btrim(c.name)) = lower(?)
-                where p.id = cp.product_id and p.source = 'XBZ' and lower(p.reference) = lower(?)
-                  and cp.company_id = ? and not cp.category_overridden
-                  and cp.category_id is distinct from c.id
-                """, groupCategories.entrySet(), BATCH_SIZE, (statement, item) -> {
-            statement.setLong(1, company);
-            statement.setString(2, item.getValue());
-            statement.setString(3, item.getKey());
+        String[] references = groupCategories.keySet().toArray(String[]::new);
+        String[] categoryNames = groupCategories.values().toArray(String[]::new);
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    update catalog_company_products cp
+                    set category_id = c.id, updated_at = now()
+                    from catalog_products p
+                    join unnest(?::text[], ?::text[]) as mapping(group_reference, category_name)
+                      on lower(p.reference) = lower(mapping.group_reference)
+                    left join categories c on c.company_id = ?
+                      and lower(btrim(c.name)) = lower(btrim(mapping.category_name))
+                    where p.id = cp.product_id and p.source = 'XBZ'
+                      and cp.company_id = ? and not cp.category_overridden
+                      and cp.category_id is distinct from c.id
+                    """);
+            statement.setArray(1, connection.createArrayOf("text", references));
+            statement.setArray(2, connection.createArrayOf("text", categoryNames));
+            statement.setLong(3, company);
             statement.setLong(4, company);
+            return statement;
         });
     }
 
