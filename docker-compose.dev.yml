@@ -42,7 +42,7 @@ services:
       SERVER_FORWARD_HEADERS_STRATEGY: framework
       APP_GMAIL_CALLBACK_URI: ${APP_GMAIL_CALLBACK_URI:-https://manager.dvrbrindes.com.br/api/integrations/gmail/oauth/callback}
       APP_GMAIL_UI_URL: ${APP_GMAIL_UI_URL:-https://manager.dvrbrindes.com.br/integrations}
-      APP_GMAIL_AUTO_SYNC_ENABLED: ${APP_GMAIL_AUTO_SYNC_ENABLED:-false}
+      APP_GMAIL_AUTO_SYNC_ENABLED: ${APP_GMAIL_AUTO_SYNC_ENABLED:-true}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${DB_NAME}
       SPRING_DATASOURCE_USERNAME: ${DB_USER}
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
