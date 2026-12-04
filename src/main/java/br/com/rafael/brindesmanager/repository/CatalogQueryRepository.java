@@ -10,6 +10,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.stream.Collectors;
 
 @Repository
 @RequiredArgsConstructor
@@ -38,7 +39,7 @@ public class CatalogQueryRepository {
 
     public record GroupVariant(Long productId, Variant variant) {}
     public record GroupPage(long total, List<Group> groups, Summary lastSync) {}
-    private record PageRow(long total, Group group, Summary lastSync) {}
+    private record PageId(long total, Long id) {}
 
     public enum SortField { PRODUCT, ORIGIN_PRICE, SALE_PRICE, STOCK }
     public record Sort(SortField field, boolean descending) {
@@ -108,30 +109,38 @@ public class CatalogQueryRepository {
         List<Object> args = arguments(company, filter.arguments());
         args.add(size);
         args.add(offset);
-        args.add(company);
-        var rows = jdbc.query("""
+        var page = jdbc.query("""
                 with matching as (
-                """ + SELECT_GROUP + sortProjection(sort.field(), activeOnly) + FROM + filter.sql() + """
+                    select p.id,
+                           coalesce(cp.display_reference, p.reference) as reference,
+                           coalesce(cp.display_name, p.name, p.reference) as display_name
+                           """ + sortProjection(sort.field(), activeOnly) + """
+                """ + FROM + filter.sql() + """
                 ), page as (
                     select * from matching
                     order by
                 """ + ordering + """
                     limit ? offset ?
-                ), sync as materialized (
-                """ + XbzCatalogSyncRepository.SUMMARY_SQL + """
                 )
-                select totals.total, page.*, sync.*
+                select totals.total, page.*
                 from (select count(*) as total from matching) totals
                 left join page on true
-                left join sync on true
                 order by
-                """ + ordering, (rs, row) -> {
-            Long id = rs.getObject("id", Long.class);
-            Group group = id == null ? null : readGroup(rs, id);
-            return new PageRow(rs.getLong("total"), group, XbzCatalogSyncRepository.readSummary(rs));
-        }, args.toArray());
-        return new GroupPage(rows.getFirst().total(), rows.stream().map(PageRow::group)
-                .filter(Objects::nonNull).toList(), rows.getFirst().lastSync());
+                """ + ordering, (rs, row) -> new PageId(rs.getLong("total"),
+                rs.getObject("id", Long.class)), args.toArray());
+        long total = page.isEmpty() ? 0 : page.getFirst().total();
+        var ids = page.stream().map(PageId::id).filter(Objects::nonNull).toList();
+        var groupsById = ids.isEmpty() ? java.util.Map.<Long, Group>of()
+                : selectedGroups(company, ids).stream()
+                        .collect(Collectors.toMap(Group::id, group -> group, (first, second) -> first));
+        return new GroupPage(total, ids.stream().map(groupsById::get).filter(Objects::nonNull).toList(),
+                summary(company));
+    }
+
+    private Summary summary(long company) {
+        return jdbc.query(XbzCatalogSyncRepository.SUMMARY_SQL,
+                        (rs, row) -> XbzCatalogSyncRepository.readSummary(rs), company)
+                .stream().findFirst().orElse(null);
     }
 
     private static String sortProjection(SortField field, boolean activeOnly) {
@@ -235,10 +244,11 @@ public class CatalogQueryRepository {
         var arguments = new ArrayList<Object>();
         conditions.add("""
                 ((p.source in ('MANUAL', 'LOJA_INTEGRADA') and p.owner_company_id = cp.company_id)
-                 or (p.source = 'XBZ' and p.id in (
-                     select visible.product_id from catalog_variants visible
-                     join catalog_company_variants commercial on commercial.variant_id = visible.id
-                     where commercial.company_id = ? and not commercial.hidden
+                 or (p.source = 'XBZ' and exists (
+                     select 1 from catalog_company_variants commercial
+                     join catalog_variants visible on visible.id = commercial.variant_id
+                     where visible.product_id = p.id and commercial.company_id = ?
+                       and not commercial.hidden
                  )))
                 """);
         arguments.add(company);
@@ -262,11 +272,12 @@ public class CatalogQueryRepository {
             conditions.add("""
                     (strpos(lower(coalesce(cp.display_name, p.name, p.reference)), lower(?)) > 0
                      or strpos(lower(coalesce(cp.display_reference, p.reference)), lower(?)) > 0
-                     or p.id in (select sv.product_id from catalog_variants sv
+                     or exists (select 1 from catalog_variants sv
                                 join catalog_company_variants scv on scv.variant_id = sv.id
                                     and scv.company_id = ?
-                                where not scv.hidden and (strpos(lower(sv.name), lower(?)) > 0
-                                   or strpos(lower(coalesce(scv.display_reference, sv.reference)), lower(?)) > 0 or sv.external_code = ?)))
+                                where sv.product_id = p.id and not scv.hidden and (strpos(lower(sv.name), lower(?)) > 0
+                                   or strpos(lower(coalesce(scv.display_reference, sv.reference)), lower(?)) > 0
+                                   or sv.external_code = ?)))
                     """);
             arguments.add(query);
             arguments.add(query);
