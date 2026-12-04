@@ -106,6 +106,10 @@ public class XbzCatalogSyncRepository {
         return summary(company);
     }
 
+    public void refreshCatalogStatistics() {
+        jdbc.execute("analyze catalog_products, catalog_company_products, catalog_variants, catalog_company_variants");
+    }
+
     public record Operation(String outcome, OffsetDateTime at) {}
 
     public void recordOutcome(long company, UUID attempt, String outcome) {
