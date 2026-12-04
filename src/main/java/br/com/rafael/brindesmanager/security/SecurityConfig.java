@@ -50,6 +50,8 @@ public class SecurityConfig {
                                 "/swagger-ui/**",
                                 "/swagger-ui.html"
                         ).permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/integrations/gmail/oauth/callback").permitAll()
+                        .requestMatchers("/api/integrations/gmail", "/api/integrations/gmail/**").hasRole("ADMIN")
                         .requestMatchers("/api/users/**", "/api/integrations/xbz", "/api/integrations/xbz/**", "/api/integrations/loja-integrada",
                                 "/api/integrations/loja-integrada/**").hasRole("ADMIN")
                         .requestMatchers("/api/catalog/batch/**", "/api/catalog/*/pricing", "/api/catalog/*/loja-integrada/**").hasRole("ADMIN")

@@ -302,7 +302,7 @@ public class LojaIntegradaPublicationService {
         return new Delivery(parentSku, simple, resolved);
     }
 
-    private static String normalizeSku(String reference) {
+    static String normalizeSku(String reference) {
         if (VALID_SKU.matcher(reference).matches()) return reference;
         String ascii = ACCENTS.matcher(Normalizer.normalize(reference, Normalizer.Form.NFD)).replaceAll("");
         var invalid = INVALID_SKU_CHARACTERS.matcher(ascii);

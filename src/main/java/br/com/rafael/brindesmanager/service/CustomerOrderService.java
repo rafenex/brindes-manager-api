@@ -20,6 +20,7 @@ import br.com.rafael.brindesmanager.repository.CustomerOrderRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -48,25 +49,33 @@ public class CustomerOrderService {
     private final CategoryService categoryService;
     private final CatalogVariantRepository variants;
     private final CatalogPricingService pricing;
+    private final JdbcTemplate jdbc;
 
     @Transactional
     public CustomerOrderResponse create(CreateCustomerOrderRequest request) {
-        AppUser user = currentUserService.getCurrentUser();
+        return create(request, currentUserService.getCurrentUser(), false);
+    }
 
+    CustomerOrderResponse createStoreBudget(CreateCustomerOrderRequest request, AppUser user) {
+        return create(request, user, true);
+    }
+
+    private CustomerOrderResponse create(CreateCustomerOrderRequest request, AppUser user, boolean imported) {
+        long company = user.getCompany().getId();
         Customer customer = request.customerDraft() != null
-                ? customerService.createCustomer(request.customerDraft())
-                : customerService.findActiveCustomerByIdAndCurrentUser(request.customerId());
+                ? customerService.createCustomer(request.customerDraft(), user)
+                : customerService.findActiveCustomerByIdAndCompany(request.customerId(), company);
 
         CustomerOrder order = CustomerOrder.builder()
-                .code(generateOrderCode())
+                .code(imported ? "LI-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 26) : generateOrderCode())
+                .origin(imported ? "LOJA_INTEGRADA" : "MANUAL")
                 .customer(customer)
                 .user(user)
                 .company(user.getCompany())
                 .notes(request.notes())
                 .build();
 
-        long company = currentUserService.getCurrentCompanyId();
-        if (request.items().stream().anyMatch(item -> item.unitPrice() != null)) {
+        if (!imported && request.items().stream().anyMatch(item -> item.unitPrice() != null)) {
             pricing.lockCompany(company);
         }
         Map<String, ManualProductService.ResolvedVariant> products =
@@ -75,7 +84,7 @@ public class CustomerOrderService {
             ManualProductService.ResolvedVariant product = item.productId() == null
                     ? products.get(item.productDraftKey())
                     : resolveVariant(company, item.productId(), true);
-            pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
+            if (!imported) pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
             addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription(),
                     product.reference(), product.name());
         }
@@ -165,7 +174,11 @@ public class CustomerOrderService {
     public CustomerOrderResponse findById(Long id) {
         CustomerOrder order = findActiveOrderByIdAndCurrentUser(id);
 
-        return toResponse(order);
+        String message = "LOJA_INTEGRADA".equals(order.getOrigin()) ? jdbc.query("""
+                select nullif(btrim(draft->>'message'),'') from store_quotes where company_id=? and order_id=?
+                """, (row, n) -> row.getString(1), order.getCompany().getId(), id)
+                .stream().filter(Objects::nonNull).findFirst().orElse(null) : null;
+        return toResponse(order, message);
     }
 
     @Transactional
@@ -200,7 +213,7 @@ public class CustomerOrderService {
                     : resolveVariant(company, item.productId(),
                             !previous.containsKey(item.productId()));
             Snapshot snapshot = nextSnapshot(previous, product);
-            pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
+            if ("MANUAL".equals(order.getOrigin())) pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
             addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription(),
                     snapshot.reference(), snapshot.name());
         }
@@ -328,6 +341,10 @@ public class CustomerOrderService {
     }
 
     private CustomerOrderResponse toResponse(CustomerOrder order) {
+        return toResponse(order, null);
+    }
+
+    private CustomerOrderResponse toResponse(CustomerOrder order, String customerMessage) {
 
         List<OrderItemResponse> items = order.getItems()
                 .stream()
@@ -342,8 +359,10 @@ public class CustomerOrderService {
                 order.getCustomer().getCompanyName(),
                 order.getUser().getId(),
                 order.getStatus().name(),
+                order.getOrigin(),
                 order.getTotalAmount(),
                 order.getNotes(),
+                customerMessage,
                 order.getActive(),
                 order.getCreatedAt(),
                 order.getUpdatedAt(),

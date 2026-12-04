@@ -37,6 +37,10 @@ public class CustomerOrder {
     @Column(nullable = false, length = 30)
     private OrderStatus status;
 
+    @Column(nullable = false, length = 20)
+    @Builder.Default
+    private String origin = "MANUAL";
+
     @Column(precision = 38, scale = 2)
     private BigDecimal totalAmount;
 
