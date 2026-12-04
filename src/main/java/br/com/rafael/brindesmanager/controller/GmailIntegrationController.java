@@ -59,7 +59,7 @@ public class GmailIntegrationController {
     ResponseEntity<Void> callback(@RequestParam(required=false) String state, @RequestParam(required=false) String code,
                                  @CookieValue(name=COOKIE, required=false) String browser, HttpServletRequest request) {
         boolean connected = gmail.callback(state, browser, code);
-        String target = environment.getProperty("app.gmail.ui-url", "http://localhost:4200/integrations");
+        String target = environment.getRequiredProperty("app.gmail.ui-url");
         return ResponseEntity.status(HttpStatus.SEE_OTHER)
                 .header(HttpHeaders.SET_COOKIE, cookie("", request, 0))
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")

@@ -38,13 +38,13 @@ Procedimento para uma janela aprovada. O alvo é somente o banco definido em `DB
 
 ## OAuth do Gmail na EC2
 
-O Nginx versionado atende por HTTP na porta 80 com `server_name _`. Antes de habilitar o Gmail, confirmar o domínio público real de DEV e disponibilizar HTTPS. O mesmo host público deve servir o frontend e encaminhar `/api/` para a API. Conferir que o proxy transmite o esquema HTTPS real e que a API o reconhece para enviar o cookie OAuth com `Secure`.
+O domínio DEV é `https://manager.dvrbrindes.com.br`. O Nginx da EC2 serve o frontend e encaminha `/api/` à API. O Compose DEV habilita o reconhecimento de `X-Forwarded-Proto` para o cookie OAuth receber `Secure` quando o Nginx encaminhar o esquema HTTPS. A porta da API continua publicada apenas em loopback.
 
 | Configuração no ambiente do contêiner da API | Valor |
 | --- | --- |
-| `APP_GMAIL_CALLBACK_URI` | `https://<domínio-dev>/api/integrations/gmail/oauth/callback` |
-| `APP_GMAIL_UI_URL` | `https://<domínio-dev>/integrations` |
+| `APP_GMAIL_CALLBACK_URI` | `https://manager.dvrbrindes.com.br/api/integrations/gmail/oauth/callback` |
+| `APP_GMAIL_UI_URL` | `https://manager.dvrbrindes.com.br/integrations` |
 | `APP_GMAIL_AUTO_SYNC_ENABLED` | `false` durante a janela. Habilitar apenas após revisar a deduplicação e ativar a consulta automática para a empresa desejada. |
 | `APP_XBZ_ENCRYPTION_KEY` | Chave de criptografia já utilizada na instalação, mantida no ambiente protegido. |
 
-Registrar a URI de callback exata no cliente OAuth Web do Google Cloud, incluindo HTTPS e caminho. Configurar Client ID e Client Secret pelo card Gmail da empresa. O escopo continua `gmail.readonly`. O Compose DEV versionado já repassa a chave de criptografia, mas as três variáveis Gmail precisam ser repassadas explicitamente ao serviço `api` por configuração aprovada. Defini-las apenas no ambiente do host não basta. Após a janela, conferir que a autorização usa o callback DEV e retorna a `/integrations` no mesmo domínio. [OAuth para aplicações web](https://developers.google.com/identity/protocols/oauth2/web-server)
+Registrar a URI de callback exata no cliente OAuth Web do Google Cloud, incluindo HTTPS e caminho. Configurar Client ID e Client Secret pelo card Gmail da empresa. O escopo continua `gmail.readonly`. O Compose DEV repassa as três variáveis Gmail ao serviço `api`, com os valores DEV da tabela como padrão e possibilidade de sobrescrita pelo ambiente. Os workflows existentes atualizam o contêiner da API e os arquivos estáticos do frontend. A configuração HTTPS e os certificados administrados pelo Nginx e pelo Certbot na EC2 ficam fora dessa atualização. O arquivo HTTP em `infra/nginx` é uma referência e não deve ser copiado sobre a configuração ativa. Após a janela, conferir que a autorização usa o callback DEV e retorna a `/integrations` no mesmo domínio. [OAuth para aplicações web](https://developers.google.com/identity/protocols/oauth2/web-server)

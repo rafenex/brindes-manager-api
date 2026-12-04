@@ -48,8 +48,7 @@ public class GmailIntegrationService {
     }
 
     private String callbackUri() {
-        return environment.getProperty("app.gmail.callback-uri",
-                "http://localhost:8080/api/integrations/gmail/oauth/callback");
+        return environment.getRequiredProperty("app.gmail.callback-uri");
     }
 
     public Status status(long company) {

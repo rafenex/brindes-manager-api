@@ -6,9 +6,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.web.util.UriComponentsBuilder;
 
@@ -23,6 +25,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
+@TestPropertySource(properties = {
+        "APP_GMAIL_CALLBACK_URI=https://manager.dvrbrindes.com.br/api/integrations/gmail/oauth/callback",
+        "APP_GMAIL_UI_URL=https://manager.dvrbrindes.com.br/integrations",
+        "APP_GMAIL_AUTO_SYNC_ENABLED=false",
+        "server.forward-headers-strategy=framework"
+})
 class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
     private static final String SETTINGS = "/api/integrations/gmail";
     private static final String QUOTES = "/api/orders/imports";
@@ -64,8 +72,15 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
         assertThat(jdbc.queryForObject("select client_secret from gmail_settings where company_id=?", String.class, owner.company()))
                 .startsWith("v1.").doesNotContain("fake-secret");
 
-        var start = call(owner.token(), HttpMethod.POST, SETTINGS + "/oauth/start", null);
+        var headers = new HttpHeaders();
+        headers.setBearerAuth(owner.token());
+        headers.set("X-Forwarded-Proto", "https");
+        var start = http.exchange(SETTINGS + "/oauth/start", HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class);
+        assertThat(start.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(start.getHeaders().getFirst(HttpHeaders.SET_COOKIE)).contains("; Secure", "; HttpOnly");
         var query = UriComponentsBuilder.fromUriString(start.getBody().path("url").asText()).build().getQueryParams();
+        assertThat(query.getFirst("redirect_uri"))
+                .isEqualTo("https://manager.dvrbrindes.com.br" + SETTINGS + "/oauth/callback");
         assertThat(query.getFirst("scope")).isEqualTo(GmailIntegrationService.SCOPE);
         assertThat(query.getFirst("code_challenge_method")).isEqualTo("S256");
         String state = query.getFirst("state");
@@ -78,7 +93,14 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
                         .put("expires_in", 1).put("scope", GmailIntegrationService.SCOPE));
         when(gmail.read("short-lived", "profile", null, null))
                 .thenReturn(json.createObjectNode().put("emailAddress", "caixa@example.test"));
-        assertThat(integration.callback(state, cookie, "test-code")).isTrue();
+        var callbackHeaders = new HttpHeaders();
+        callbackHeaders.set("X-Forwarded-Proto", "https");
+        callbackHeaders.set(HttpHeaders.COOKIE, "gmail_oauth_browser=" + cookie);
+        var callback = http.exchange(SETTINGS + "/oauth/callback?state={state}&code=test-code",
+                HttpMethod.GET, new HttpEntity<>(callbackHeaders), Void.class, state);
+        assertThat(callback.getStatusCode()).isEqualTo(HttpStatus.SEE_OTHER);
+        assertThat(callback.getHeaders().getLocation())
+                .hasToString("https://manager.dvrbrindes.com.br/integrations?gmail=connected");
         assertThat(integration.callback(state, cookie, "test-code")).isFalse();
 
         when(gmail.token("fake-client", "fake-secret", "refresh_token", "refresh", null, null))
