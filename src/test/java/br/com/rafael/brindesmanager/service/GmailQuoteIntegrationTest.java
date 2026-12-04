@@ -105,10 +105,24 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
         var order = orders.get(0);
         assertThat(order.path("origin").asText()).isEqualTo("LOJA_INTEGRADA");
         assertThat(order.path("status").asText()).isEqualTo("BUDGET");
+        assertThat(order.path("unread").asBoolean()).isTrue();
         var details = call(owner.token(), HttpMethod.GET, "/api/orders/" + order.path("id").asLong(), null).getBody();
         assertThat(details.path("notes").isNull()).isTrue();
         assertThat(details.path("customerMessage").asText()).isEqualTo("Modelo sem personalização");
         long orderId = order.path("id").asLong();
+        String unread = "/api/orders/" + orderId + "/unread";
+        assertThat(call(other.user(), HttpMethod.PATCH, unread, Map.of("unread", false), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.NOT_FOUND);
+        assertThat(call(owner.user(), HttpMethod.PATCH, unread, Map.of("unread", false), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.NO_CONTENT);
+        var read = call(owner.token(), HttpMethod.GET, "/api/orders/" + orderId, null).getBody();
+        assertThat(read.path("unread").asBoolean()).isFalse();
+        assertThat(read.path("status").asText()).isEqualTo("BUDGET");
+        assertThat(call(owner.user(), HttpMethod.PATCH, unread, Map.of("unread", true), JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(call(owner.token(), HttpMethod.GET, "/api/orders/" + orderId, null).getBody()
+                .path("unread").asBoolean()).isTrue();
+        verify(gmail, times(1)).read("renewed", "messages/gmail-1", null, null);
         jdbc.update("update store_quotes set draft=draft-'message',original=? where order_id=?",
                 "CEP: 01001000\n\nMensagem sintética 5678\n\nPedido\nNome do produto", orderId);
         jdbc.update("update customer_orders set notes=?,updated_at=now() where id=?", "Nota interna preservada", orderId);

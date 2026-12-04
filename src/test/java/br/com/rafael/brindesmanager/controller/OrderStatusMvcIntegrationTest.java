@@ -51,6 +51,7 @@ class OrderStatusMvcIntegrationTest {
     @MockitoBean JwtService jwtService;
     @MockitoBean CustomUserDetailsService userDetailsService;
     @MockitoBean OrderPdfService pdfService;
+    @MockitoBean org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @ParameterizedTest
     @EnumSource(value = OrderStatus.class, names = "PAID", mode = EnumSource.Mode.EXCLUDE)

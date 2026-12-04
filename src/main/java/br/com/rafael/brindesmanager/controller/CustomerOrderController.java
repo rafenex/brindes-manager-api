@@ -43,6 +43,14 @@ public class CustomerOrderController {
         return customerOrderService.update(id, request);
     }
 
+    @PatchMapping("/{id}/unread")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void setUnread(@PathVariable long id, @RequestBody @Valid UnreadRequest request) {
+        customerOrderService.setUnread(id, request.unread());
+    }
+
+    public record UnreadRequest(@jakarta.validation.constraints.NotNull Boolean unread) {}
+
     @PatchMapping("/{id}/status")
     public CustomerOrderResponse updateStatus(
             @PathVariable Long id,

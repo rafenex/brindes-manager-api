@@ -69,6 +69,7 @@ public class CustomerOrderService {
         CustomerOrder order = CustomerOrder.builder()
                 .code(imported ? "LI-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 26) : generateOrderCode())
                 .origin(imported ? "LOJA_INTEGRADA" : "MANUAL")
+                .unread(imported)
                 .customer(customer)
                 .user(user)
                 .company(user.getCompany())
@@ -179,6 +180,15 @@ public class CustomerOrderService {
                 """, (row, n) -> row.getString(1), order.getCompany().getId(), id)
                 .stream().filter(Objects::nonNull).findFirst().orElse(null) : null;
         return toResponse(order, message);
+    }
+
+    @Transactional
+    public void setUnread(long id, boolean unread) {
+        long company = currentUserService.getCurrentCompanyId();
+        int updated = jdbc.update("""
+                update customer_orders set unread=? where id=? and company_id=? and active and origin='LOJA_INTEGRADA'
+                """, unread, id, company);
+        if (updated == 0) throw new NotFoundException("Orçamento da Loja Integrada não encontrado.");
     }
 
     @Transactional
@@ -360,6 +370,7 @@ public class CustomerOrderService {
                 order.getUser().getId(),
                 order.getStatus().name(),
                 order.getOrigin(),
+                order.isUnread(),
                 order.getTotalAmount(),
                 order.getNotes(),
                 customerMessage,

@@ -41,6 +41,9 @@ public class CustomerOrder {
     @Builder.Default
     private String origin = "MANUAL";
 
+    @Column(nullable = false, updatable = false)
+    private boolean unread;
+
     @Column(precision = 38, scale = 2)
     private BigDecimal totalAmount;
 

@@ -13,6 +13,7 @@ public record CustomerOrderResponse(
         Long userId,
         String status,
         String origin,
+        boolean unread,
         BigDecimal totalAmount,
         String notes,
         String customerMessage,
