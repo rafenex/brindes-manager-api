@@ -52,15 +52,5 @@ jobs:
       - name: Give execute permission to Maven wrapper
         run: chmod +x mvnw
 
-      - name: Enable PostgreSQL slow query diagnostics
-        run: |
-          PGPASSWORD=brindes psql -h localhost -U brindes -d brindesdb \
-            -c "ALTER DATABASE brindesdb SET session_preload_libraries = 'auto_explain'" \
-            -c "ALTER DATABASE brindesdb SET auto_explain.log_min_duration = 500" \
-            -c "ALTER DATABASE brindesdb SET auto_explain.log_analyze = on" \
-            -c "ALTER DATABASE brindesdb SET auto_explain.log_buffers = on" \
-            -c "ALTER DATABASE brindesdb SET auto_explain.log_nested_statements = on" \
-            -c "ALTER DATABASE brindesdb SET log_lock_waits = on"
-
       - name: Build and test
         run: ./mvnw clean verify
