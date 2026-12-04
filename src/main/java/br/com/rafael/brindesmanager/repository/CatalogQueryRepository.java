@@ -243,7 +243,7 @@ public class CatalogQueryRepository {
         var conditions = new ArrayList<String>();
         var arguments = new ArrayList<Object>();
         conditions.add("""
-                ((p.source in ('MANUAL', 'LOJA_INTEGRADA') and p.owner_company_id = cp.company_id)
+                ((p.source in ('MANUAL', 'LOJA_INTEGRADA') and p.owner_company_id = ?)
                  or (p.source = 'XBZ' and exists (
                      select 1 from catalog_company_variants commercial
                      join catalog_variants visible on visible.id = commercial.variant_id
@@ -251,6 +251,7 @@ public class CatalogQueryRepository {
                        and not commercial.hidden
                  )))
                 """);
+        arguments.add(company);
         arguments.add(company);
         if (activeOnly) {
             conditions.add("p.active");
