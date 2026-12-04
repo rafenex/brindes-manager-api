@@ -75,9 +75,14 @@ public class CatalogQueryRepository {
 
     public List<Group> selectedGroups(long company, List<Long> ids) {
         return jdbc.query(connection -> {
-            var statement = connection.prepareStatement(SELECT_GROUP + FROM + " where p.id = any (?)");
-            statement.setLong(1, company);
-            statement.setArray(2, connection.createArrayOf("bigint", ids.toArray()));
+            var statement = connection.prepareStatement(SELECT_GROUP + """
+                    from unnest(?::bigint[]) as ids(id)
+                    join catalog_products p on p.id = ids.id
+                    join catalog_company_products cp on cp.company_id = ? and cp.product_id = p.id
+                    left join categories c on c.id = coalesce(cp.category_id, p.category_id) and c.company_id = cp.company_id
+                    """);
+            statement.setArray(1, connection.createArrayOf("bigint", ids.toArray()));
+            statement.setLong(2, company);
             return statement;
         }, (rs, row) -> readGroup(rs, rs.getLong("id")));
     }
@@ -206,9 +211,20 @@ public class CatalogQueryRepository {
                                 then greatest(cv.source_stock, 0)
                                 end as last_known_stock
                     from page_variants v
-                    join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
-                    join catalog_products p on p.id = v.product_id
-                    join catalog_company_products cp on cp.product_id = p.id and cp.company_id = cv.company_id
+                    join lateral (
+                        select * from catalog_company_variants cv
+                        where cv.variant_id = v.id and cv.company_id = ?
+                        offset 0
+                    ) cv on true
+                    join lateral (
+                        select * from catalog_products p where p.id = v.product_id
+                        offset 0
+                    ) p on true
+                    join lateral (
+                        select * from catalog_company_products cp
+                        where cp.product_id = v.product_id and cp.company_id = ?
+                        offset 0
+                    ) cp on true
                     left join suppliers s on s.id = cp.supplier_id and s.company_id = cv.company_id
                     left join loja_publication_variants lv on lv.company_id = cv.company_id
                         and lv.product_id = v.product_id and lv.variant_id = v.id
@@ -218,8 +234,9 @@ public class CatalogQueryRepository {
                     """);
             statement.setArray(1, connection.createArrayOf("bigint", ids));
             statement.setLong(2, company);
+            statement.setLong(3, company);
             if (supplierId != null) {
-                statement.setLong(3, supplierId);
+                statement.setLong(4, supplierId);
             }
             return statement;
         }, (rs, row) -> {
