@@ -51,9 +51,22 @@ public class CatalogQueryRepository {
                  when cv.confirmation_status = 'PRESENT' and cv.stock_reported_in_latest
                  then greatest(cv.source_stock, 0) end
             """;
+    private static final String BASE_CTES = """
+            company_products as materialized (
+                select * from catalog_company_products where company_id = ?
+            ),
+            visible_variants as materialized (
+                select v.product_id, bool_or(v.active) as has_active
+                from catalog_company_variants cv
+                join catalog_variants v on v.id = cv.variant_id
+                where cv.company_id = ? and not cv.hidden
+                group by v.product_id
+            )
+            """;
     private static final String FROM = """
-            from catalog_products p
-            join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
+            from company_products cp
+            join catalog_products p on p.id = cp.product_id
+            left join visible_variants vv on vv.product_id = p.id
             left join categories c on c.id = coalesce(cp.category_id, p.category_id) and c.company_id = cp.company_id
             """;
     private static final String SELECT_GROUP = """
@@ -69,15 +82,20 @@ public class CatalogQueryRepository {
 
     public List<Long> selection(long company, String query, String source, Boolean priced, Long supplier, Long category) {
         var filter = filter(company, query, source, priced, false, supplier, category);
-        return jdbc.queryForList("select p.id " + FROM + filter.sql() + " order by p.id",
+        return jdbc.queryForList("with " + BASE_CTES + " select p.id " + FROM + filter.sql() + " order by p.id",
                 Long.class, arguments(company, filter.arguments()).toArray());
     }
 
     public List<Group> selectedGroups(long company, List<Long> ids) {
         return jdbc.query(connection -> {
-            var statement = connection.prepareStatement(SELECT_GROUP + FROM + " where p.id = any (?)");
-            statement.setLong(1, company);
-            statement.setArray(2, connection.createArrayOf("bigint", ids.toArray()));
+            var statement = connection.prepareStatement(SELECT_GROUP + """
+                    from unnest(?::bigint[]) as ids(id)
+                    join catalog_products p on p.id = ids.id
+                    join catalog_company_products cp on cp.company_id = ? and cp.product_id = p.id
+                    left join categories c on c.id = coalesce(cp.category_id, p.category_id) and c.company_id = cp.company_id
+                    """);
+            statement.setArray(1, connection.createArrayOf("bigint", ids.toArray()));
+            statement.setLong(2, company);
             return statement;
         }, (rs, row) -> readGroup(rs, rs.getLong("id")));
     }
@@ -109,8 +127,8 @@ public class CatalogQueryRepository {
         List<Object> args = arguments(company, filter.arguments());
         args.add(size);
         args.add(offset);
-        var page = jdbc.query("""
-                with matching as (
+        var page = jdbc.query("with\n" + BASE_CTES + """
+                , matching as (
                     select p.id,
                            coalesce(cp.display_reference, p.reference) as reference,
                            coalesce(cp.display_name, p.name, p.reference) as display_name
@@ -206,9 +224,20 @@ public class CatalogQueryRepository {
                                 then greatest(cv.source_stock, 0)
                                 end as last_known_stock
                     from page_variants v
-                    join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
-                    join catalog_products p on p.id = v.product_id
-                    join catalog_company_products cp on cp.product_id = p.id and cp.company_id = cv.company_id
+                    join lateral (
+                        select * from catalog_company_variants cv
+                        where cv.variant_id = v.id and cv.company_id = ?
+                        offset 0
+                    ) cv on true
+                    join lateral (
+                        select * from catalog_products p where p.id = v.product_id
+                        offset 0
+                    ) p on true
+                    join lateral (
+                        select * from catalog_company_products cp
+                        where cp.product_id = v.product_id and cp.company_id = ?
+                        offset 0
+                    ) cp on true
                     left join suppliers s on s.id = cp.supplier_id and s.company_id = cv.company_id
                     left join loja_publication_variants lv on lv.company_id = cv.company_id
                         and lv.product_id = v.product_id and lv.variant_id = v.id
@@ -218,8 +247,9 @@ public class CatalogQueryRepository {
                     """);
             statement.setArray(1, connection.createArrayOf("bigint", ids));
             statement.setLong(2, company);
+            statement.setLong(3, company);
             if (supplierId != null) {
-                statement.setLong(3, supplierId);
+                statement.setLong(4, supplierId);
             }
             return statement;
         }, (rs, row) -> {
@@ -244,30 +274,21 @@ public class CatalogQueryRepository {
         var arguments = new ArrayList<Object>();
         conditions.add("""
                 ((p.source in ('MANUAL', 'LOJA_INTEGRADA') and p.owner_company_id = ?)
-                 or (p.source = 'XBZ' and exists (
-                     select 1 from catalog_company_variants commercial
-                     join catalog_variants visible on visible.id = commercial.variant_id
-                     where visible.product_id = p.id and commercial.company_id = ?
-                       and not commercial.hidden
-                 )))
+                 or (p.source = 'XBZ' and vv.product_id is not null))
                 """);
-        arguments.add(company);
         arguments.add(company);
         if (activeOnly) {
             conditions.add("p.active");
+            conditions.add("coalesce(vv.has_active, false)");
         }
-        if (activeOnly || supplierId != null) {
+        if (supplierId != null) {
+            conditions.add("vv.product_id is not null");
             conditions.add("""
-                    exists (select 1 from catalog_variants v
-                            join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
-                            where v.product_id = p.id and not cv.hidden
-                    """ + (activeOnly ? " and v.active" : "") + (supplierId != null ? """
-                             and cp.supplier_id in (select s.id from suppliers s where s.id = ?
-                                                    and s.company_id = cp.company_id)
-                            """ : "") + ")");
-            if (supplierId != null) {
-                arguments.add(supplierId);
-            }
+                    cp.supplier_id = ? and exists (
+                        select 1 from suppliers s where s.id = cp.supplier_id and s.company_id = cp.company_id
+                    )
+                    """);
+            arguments.add(supplierId);
         }
         if (query != null && !query.isBlank()) {
             conditions.add("""
@@ -304,6 +325,7 @@ public class CatalogQueryRepository {
 
     private List<Object> arguments(long company, List<Object> filterArguments) {
         var arguments = new ArrayList<Object>();
+        arguments.add(company);
         arguments.add(company);
         arguments.addAll(filterArguments);
         return arguments;

@@ -55,6 +55,13 @@ public class XbzCatalogSyncService {
                     });
                 }
                 Summary summary = repository.publish(company, supplier, attempt, result.catalog());
+                if (summary != null && summary.productCount() >= 500) {
+                    try {
+                        repository.refreshCatalogStatistics();
+                    } catch (DataAccessException exception) {
+                        log.warn("Não foi possível atualizar estatísticas do catálogo após a importação XBZ", exception);
+                    }
+                }
                 recordOutcome(company, attempt, "CONNECTED");
                 return new Result(summary, result.quota());
             } finally {
