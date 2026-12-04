@@ -140,6 +140,25 @@ public class LojaPublicationRepository {
                 """, fingerprint, company, product, variant);
     }
 
+    public void clearLinks(long company, long product) {
+        jdbc.update("""
+                update loja_publications set external_id = null, pending_sku = null
+                where company_id = ? and product_id = ?
+                """, company, product);
+        jdbc.update("""
+                delete from loja_publication_variants where company_id = ? and product_id = ?
+                """, company, product);
+        jdbc.update("""
+                delete from loja_publication_images where company_id = ? and product_id = ?
+                """, company, product);
+    }
+
+    public void clearVariantLink(long company, long product, long variant) {
+        jdbc.update("""
+                delete from loja_publication_variants where company_id = ? and product_id = ? and variant_id = ?
+                """, company, product, variant);
+    }
+
     public List<Long> obsoleteVariants(long company, long product, List<Long> current) {
         return jdbc.query("""
                 select variant_id, external_id from loja_publication_variants

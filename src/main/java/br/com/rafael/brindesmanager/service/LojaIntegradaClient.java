@@ -382,6 +382,7 @@ public class LojaIntegradaClient {
             }
             throw switch (status) {
                 case 401, 403 -> new ResponseStatusException(HttpStatus.CONFLICT, "A Loja Integrada recusou a credencial.");
+                case 404 -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Registro não encontrado na Loja Integrada ao " + operation + ".");
                 case 429 -> new LojaRequestGate.Limited(retrySeconds(response));
                 case 400, 409, 422 -> new ResponseStatusException(HttpStatus.CONFLICT, "A Loja Integrada rejeitou a operação de " + operation + ".");
                 default -> new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Falha da Loja Integrada ao " + operation + ".");

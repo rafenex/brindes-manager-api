@@ -43,6 +43,17 @@ class LojaIntegradaPublicationStore {
         return get(session, PRODUCTS + "/" + id + "?description_html=1", "consultar produto");
     }
 
+    JsonNode readIfPresent(Session session, long id) {
+        try {
+            return read(session, id);
+        } catch (ResponseStatusException failure) {
+            if (failure.getStatusCode().value() == HttpStatus.NOT_FOUND.value()) {
+                return null;
+            }
+            throw failure;
+        }
+    }
+
     JsonNode findSku(Session session, String sku) {
         return single(list(session, PRODUCTS + "?sku=" + URLEncoder.encode(sku, StandardCharsets.UTF_8), "consultar SKU")
                 .stream().filter(item -> sku.equalsIgnoreCase(item.path("sku").asText())).toList(), "SKU");
