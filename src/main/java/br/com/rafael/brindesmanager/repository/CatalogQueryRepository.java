@@ -114,6 +114,7 @@ public class CatalogQueryRepository {
         List<Object> args = arguments(company, filter.arguments());
         args.add(size);
         args.add(offset);
+        long probeStart = System.nanoTime();
         var page = jdbc.query("""
                 with matching as (
                     select p.id,
@@ -135,11 +136,18 @@ public class CatalogQueryRepository {
                 rs.getObject("id", Long.class)), args.toArray());
         long total = page.isEmpty() ? 0 : page.getFirst().total();
         var ids = page.stream().map(PageId::id).filter(Objects::nonNull).toList();
+        long probePage = System.nanoTime();
         var groupsById = ids.isEmpty() ? java.util.Map.<Long, Group>of()
                 : selectedGroups(company, ids).stream()
                         .collect(Collectors.toMap(Group::id, group -> group, (first, second) -> first));
+        long probeGroups = System.nanoTime();
+        var summary = summary(company);
+        long probeSummary = System.nanoTime();
+        System.out.printf("CATALOG_PAGE total_ms=%d page_query_ms=%d selected_ms=%d summary_ms=%d ids=%d%n",
+                (probeSummary - probeStart) / 1_000_000, (probePage - probeStart) / 1_000_000,
+                (probeGroups - probePage) / 1_000_000, (probeSummary - probeGroups) / 1_000_000, ids.size());
         return new GroupPage(total, ids.stream().map(groupsById::get).filter(Objects::nonNull).toList(),
-                summary(company));
+                summary);
     }
 
     private Summary summary(long company) {
@@ -182,7 +190,8 @@ public class CatalogQueryRepository {
             return List.of();
         }
         Long[] ids = groups.stream().map(Group::id).toArray(Long[]::new);
-        return jdbc.query(connection -> {
+        long probeStart = System.nanoTime();
+        var variants = jdbc.query(connection -> {
             var statement = connection.prepareStatement("""
                     with page_variants as materialized (
                         select * from catalog_variants where product_id = any (?)
@@ -253,6 +262,9 @@ public class CatalogQueryRepository {
                     rs.getString("supplier_image"), rs.getBoolean("linked_option"));
             return new GroupVariant(rs.getLong("product_id"), variant);
         });
+        System.out.printf("CATALOG_VARIANTS groups=%d elapsed_ms=%d%n",
+                groups.size(), (System.nanoTime() - probeStart) / 1_000_000);
+        return variants;
     }
 
     private Filter filter(long company, String query, String source, Boolean priced,
