@@ -560,6 +560,51 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         assertThat(store.products.get(99L).path("marca").asText()).isEqualTo("/api/v1/marca/8");
     }
 
+    @Test
+    void republishesDeletedRemoteProductWithNewExternalId() {
+        var owner = fixture();
+        configure(owner, "test-token-republish-404");
+        long id = simple(owner);
+        assertThat(publish(owner, id).getStatusCode()).isEqualTo(HttpStatus.OK);
+        long oldExternalId = jdbc.queryForObject(
+                "select external_id from loja_publications where company_id = ? and product_id = ?",
+                Long.class, owner.company(), id);
+        assertThat(store.products.get(oldExternalId).path("tipo").asText()).isEqualTo("normal");
+
+        // Simulate permanent deletion in Loja Integrada (HTTP 404)
+        store.products.remove(oldExternalId);
+
+        assertThat(publish(owner, id).getStatusCode()).isEqualTo(HttpStatus.OK);
+        long newExternalId = jdbc.queryForObject(
+                "select external_id from loja_publications where company_id = ? and product_id = ?",
+                Long.class, owner.company(), id);
+        assertThat(newExternalId).isNotEqualTo(oldExternalId);
+        assertThat(store.products.get(newExternalId).path("tipo").asText()).isEqualTo("normal");
+    }
+
+    @Test
+    void preservesLinksWhenRemoteReadFailsWithServerError() {
+        var owner = fixture();
+        configure(owner, "test-token-500");
+        long id = simple(owner);
+        assertThat(publish(owner, id).getStatusCode()).isEqualTo(HttpStatus.OK);
+        long externalId = jdbc.queryForObject(
+                "select external_id from loja_publications where company_id = ? and product_id = ?",
+                Long.class, owner.company(), id);
+
+        store.products.remove(externalId);
+        store.failReadsWithStatus = 500;
+        try {
+            assertThat(publish(owner, id).getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY);
+            long preservedId = jdbc.queryForObject(
+                    "select external_id from loja_publications where company_id = ? and product_id = ?",
+                    Long.class, owner.company(), id);
+            assertThat(preservedId).isEqualTo(externalId);
+        } finally {
+            store.failReadsWithStatus = 0;
+        }
+    }
+
     private void configure(Fixture owner, String token) {
         settingsCompanies.add(owner.company());
         assertThat(call(owner.token(), HttpMethod.PUT, SETTINGS, Map.of("token", token)).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -627,6 +672,7 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         private volatile CountDownLatch blockCategoryRead;
         private volatile CountDownLatch continueCategoryRead;
         private boolean rateLimited;
+        volatile int failReadsWithStatus;
         private int limitSeconds;
 
         JsonNode exchange(String token, String method, String request, JsonNode payload) {
@@ -681,7 +727,16 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
             }
             long id = LojaIntegradaPublicationStore.resourceId(path);
             return switch (path.substring(0, path.lastIndexOf('/'))) {
-                case "/v1/produto" -> products.get(id).deepCopy();
+                case "/v1/produto" -> {
+                    if (failReadsWithStatus == 500) {
+                        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Falha da Loja Integrada ao consultar produto.");
+                    }
+                    var found = products.get(id);
+                    if (found == null) {
+                        throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Registro não encontrado na Loja Integrada ao consultar produto.");
+                    }
+                    yield found.deepCopy();
+                }
                 case "/v1/produto_preco" -> json.createObjectNode().put("cheio", prices.get(id))
                         .put("sob_consulta", false).putNull("promocional");
                 case "/v1/produto_estoque" -> json.createObjectNode().put("gerenciado", stock.containsKey(id))

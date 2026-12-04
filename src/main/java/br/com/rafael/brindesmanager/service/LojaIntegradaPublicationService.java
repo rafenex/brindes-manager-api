@@ -439,7 +439,16 @@ public class LojaIntegradaPublicationService {
         Long known = link.externalId() != null ? link.externalId() : imported;
         JsonNode remote;
         if (known != null) {
-            remote = store.read(session, known);
+            remote = store.readIfPresent(session, known);
+            if (remote == null) {
+                if (variant == null) {
+                    publications.clearLinks(company, product);
+                } else {
+                    publications.clearVariantLink(company, product, variant);
+                }
+                if (store.findSku(session, sku) != null) throw skuConflict(sku);
+                return null;
+            }
             if (id(remote) != known) throw conflict("A Loja Integrada devolveu um vínculo diferente do esperado.");
         } else {
             String lookup = link.pendingSku() == null ? sku : link.pendingSku();
