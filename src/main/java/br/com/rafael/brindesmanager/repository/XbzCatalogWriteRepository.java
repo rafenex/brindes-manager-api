@@ -113,7 +113,7 @@ public class XbzCatalogWriteRepository {
                         select cv.company_id from catalog_company_variants cv where cv.variant_id = v.id
                     ) companies
                     join suppliers s on s.company_id = companies.company_id and s.integration_type = 'XBZ' and s.active
-                    where v.external_code in (select unnest(?))
+                    where v.external_code = any (?)
                     on conflict (company_id, product_id) do nothing
                     """);
             statement.setLong(1, company);
@@ -211,7 +211,7 @@ public class XbzCatalogWriteRepository {
                     from catalog_variants v
                     join catalog_products p on p.id = v.product_id
                     where cv.variant_id = v.id and cv.company_id = ? and p.source = 'XBZ'
-                      and v.external_code not in (select unnest(?))
+                      and v.external_code <> all (?)
                     """);
             statement.setString(1, catalog.completenessConfirmed() ? "CONFIRMED_ABSENT" : "UNCONFIRMED");
             statement.setLong(2, company);
