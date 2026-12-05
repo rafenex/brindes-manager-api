@@ -142,7 +142,10 @@ public class LojaIntegradaPublicationService {
                         .put("descricao_completa", descriptionHtml(description) + technicalDetails(variant));
                 store.updatePriceAndStock(session, child, variant.salePrice(), variant.stockQuantity());
                 store.updateProduct(session, child, payload, "atualizar variação");
-                var imageIds = images(variant).stream().map(url -> store.associationImageId(session, gallery.get(url)))
+                var imageIds = images(variant).stream()
+                        .map(gallery::get)
+                        .filter(Objects::nonNull)
+                        .map(image -> store.associationImageId(session, image))
                         .distinct().toList();
                 store.associateImages(session, parent, resourceId(child.path("variacoes").get(0).asText()), imageIds, true);
             }
@@ -372,7 +375,10 @@ public class LojaIntegradaPublicationService {
             var parentImageIds = new HashMap<String, Long>();
             for (var variation : delivery.variants()) {
                 for (String url : images(variation.product())) {
-                    parentImageIds.computeIfAbsent(url, key -> store.associationImageId(session, gallery.get(key)));
+                    var image = gallery.get(url);
+                    if (image != null) {
+                        parentImageIds.computeIfAbsent(url, key -> store.associationImageId(session, image));
+                    }
                 }
             }
             for (var variant : delivery.variants()) {
