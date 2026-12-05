@@ -1,6 +1,10 @@
 package br.com.rafael.brindesmanager.repository;
 
+import br.com.rafael.brindesmanager.service.NotificationService;
+import br.com.rafael.brindesmanager.service.NotificationService.RemovedCatalogSummary;
+import br.com.rafael.brindesmanager.service.NotificationService.StockTransition;
 import br.com.rafael.brindesmanager.service.XbzCatalogReader.Catalog;
+import br.com.rafael.brindesmanager.service.XbzCatalogReader.Variant;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
@@ -13,7 +17,10 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 @Repository
@@ -26,6 +33,13 @@ public class XbzCatalogSyncRepository {
 
     public record Summary(Instant completedAt, int productCount, long unconfirmedVariantCount,
                           long catalogProductCount, long notReceivedProductCount) {}
+
+    public record PublishOutcome(Summary summary, List<StockTransition> stockTransitions,
+                                 RemovedCatalogSummary removedCatalog) {}
+
+    private record PublishedVariantSnapshot(long productId, String productName, String reference, Long sourceStock) {}
+
+    private record RemovedProductRow(long productId, String label, boolean published) {}
 
     static final String SUMMARY_SQL = """
             select s.last_success_at, s.last_product_count, counts.*
@@ -86,6 +100,11 @@ public class XbzCatalogSyncRepository {
 
     @Transactional(timeout = PUBLICATION_TIMEOUT_SECONDS)
     public Summary publish(long company, long supplier, UUID attempt, Catalog data) {
+        return publishWithChanges(company, supplier, attempt, data).summary();
+    }
+
+    @Transactional(timeout = PUBLICATION_TIMEOUT_SECONDS)
+    public PublishOutcome publishWithChanges(long company, long supplier, UUID attempt, Catalog data) {
         var owned = jdbc.queryForList("""
                 select company_id from catalog_syncs where company_id = ? and attempt_id = ?
                 and attempt_expires_at > clock_timestamp() for update
@@ -93,6 +112,8 @@ public class XbzCatalogSyncRepository {
         if (owned.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A tentativa de sincronização XBZ expirou");
         }
+        List<StockTransition> stockTransitions = detectPublishedStockTransitions(company, data);
+        RemovedCatalogSummary removedCatalog = detectNewlyRemovedProducts(company, data);
         int count = catalog.upsert(company, data);
         catalog.reconcile(company, data);
         int updated = jdbc.update("""
@@ -103,7 +124,99 @@ public class XbzCatalogSyncRepository {
         if (updated != 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A tentativa de sincronização XBZ expirou");
         }
-        return summary(company);
+        return new PublishOutcome(summary(company), stockTransitions, removedCatalog);
+    }
+
+    private List<StockTransition> detectPublishedStockTransitions(long company, Catalog data) {
+        if (data == null || data.variants() == null || data.variants().isEmpty()) {
+            return List.of();
+        }
+        Map<String, PublishedVariantSnapshot> previousByCode = new HashMap<>();
+        jdbc.query("""
+                select v.external_code, p.id as product_id,
+                       coalesce(cp.display_name, p.name) as product_name,
+                       coalesce(cp.display_reference, p.reference) as product_reference,
+                       cv.source_stock
+                from catalog_company_variants cv
+                join catalog_variants v on v.id = cv.variant_id
+                join catalog_products p on p.id = v.product_id
+                join catalog_company_products cp on cp.company_id = cv.company_id and cp.product_id = p.id
+                join loja_publications lp on lp.company_id = cv.company_id and lp.product_id = p.id
+                where cv.company_id = ? and p.source = 'XBZ' and v.active and not cv.hidden
+                  and v.external_code is not null and lp.status = 'PUBLISHED'
+                """, rs -> {
+            Long stock = rs.getObject("source_stock") == null ? null : rs.getLong("source_stock");
+            previousByCode.put(rs.getString("external_code"), new PublishedVariantSnapshot(
+                    rs.getLong("product_id"),
+                    rs.getString("product_name"),
+                    rs.getString("product_reference"),
+                    stock
+            ));
+        }, company);
+
+        if (previousByCode.isEmpty()) {
+            return List.of();
+        }
+
+        List<StockTransition> transitions = new ArrayList<>();
+        for (Variant incoming : data.variants()) {
+            PublishedVariantSnapshot previous = previousByCode.get(incoming.code());
+            if (previous == null) {
+                continue;
+            }
+            var type = NotificationService.evaluateStockTransition(previous.sourceStock(), incoming.stock());
+            if (type != null) {
+                transitions.add(new StockTransition(
+                        previous.productId(),
+                        previous.productName(),
+                        previous.reference(),
+                        Math.max(previous.sourceStock(), 0L),
+                        Math.max(incoming.stock(), 0L),
+                        type
+                ));
+            }
+        }
+        return transitions;
+    }
+
+    private RemovedCatalogSummary detectNewlyRemovedProducts(long company, Catalog data) {
+        String[] incomingCodes = (data == null || data.variants() == null)
+                ? new String[0]
+                : data.variants().stream().map(Variant::code).toArray(String[]::new);
+        List<RemovedProductRow> rows = jdbc.query(connection -> {
+            var statement = connection.prepareStatement("""
+                    select p.id as product_id,
+                           coalesce(cp.display_reference, p.reference, cp.display_name, p.name) as label,
+                           coalesce(lp.status = 'PUBLISHED', false) as published
+                    from catalog_company_variants cv
+                    join catalog_variants v on v.id = cv.variant_id
+                    join catalog_products p on p.id = v.product_id
+                    join catalog_company_products cp on cp.company_id = cv.company_id and cp.product_id = p.id
+                    left join loja_publications lp on lp.company_id = cv.company_id and lp.product_id = p.id
+                    where cv.company_id = ? and p.source = 'XBZ' and v.active and not cv.hidden
+                    group by p.id, cp.display_reference, p.reference, cp.display_name, p.name, lp.status
+                    having bool_or(cv.confirmation_status = 'PRESENT')
+                       and not bool_or(v.external_code = any (?))
+                    order by coalesce(lp.status = 'PUBLISHED', false) desc, p.id asc
+                    """);
+            statement.setLong(1, company);
+            statement.setArray(2, connection.createArrayOf("text", incomingCodes));
+            return statement;
+        }, (rs, rowNum) -> new RemovedProductRow(
+                rs.getLong("product_id"),
+                rs.getString("label"),
+                rs.getBoolean("published")
+        ));
+        if (rows.isEmpty()) {
+            return new RemovedCatalogSummary(0, 0, List.of());
+        }
+        int publishedCount = (int) rows.stream().filter(RemovedProductRow::published).count();
+        List<String> samples = rows.stream()
+                .map(RemovedProductRow::label)
+                .filter(label -> label != null && !label.isBlank())
+                .limit(5)
+                .toList();
+        return new RemovedCatalogSummary(rows.size(), publishedCount, samples);
     }
 
     public void refreshCatalogStatistics() {

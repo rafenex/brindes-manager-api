@@ -22,6 +22,7 @@ public class XbzCatalogSyncService {
     private final XbzRequestService requests;
     private final XbzCatalogReader reader;
     private final XbzSettingsService settings;
+    private final NotificationService notifications;
 
     public XbzCatalogSyncRepository.Operation lastOperation(long company) {
         return repository.lastOperation(company);
@@ -42,19 +43,34 @@ public class XbzCatalogSyncService {
                 var result = requests.download(company, supplier, reader);
                 if (result.invalid()) {
                     recordOutcome(company, attempt, "INVALID_CATALOG");
+                    if (notifications != null) {
+                        notifications.notifyIntegrationError(company, "XBZ", "INVALID_CATALOG",
+                                "A sincronização do catálogo XBZ retornou dados inválidos.");
+                    }
                     throw providerError("Catálogo XBZ inválido");
                 }
-                if (result.outcome() == null) return new Result(null, result.quota());
+                if (result.outcome() == null) {
+                    if (notifications != null) {
+                        notifications.notifyIntegrationError(company, "XBZ", "QUOTA_EXHAUSTED",
+                                "A cota diária de requisições da integração XBZ foi atingida.");
+                    }
+                    return new Result(null, result.quota());
+                }
                 if (result.outcome() != XbzClient.Outcome.CONNECTED) {
                     recordOutcome(company, attempt, result.outcome().name());
-                    throw providerError(switch (result.outcome()) {
+                    String message = switch (result.outcome()) {
                         case AUTHENTICATION_REJECTED -> "A XBZ recusou a autenticação";
                         case ACCESS_DENIED_OR_QUOTA -> "A XBZ recusou o acesso ou atingiu a cota externa";
                         case PROVIDER_ERROR -> "A XBZ retornou um erro";
                         default -> "Falha de comunicação com a XBZ";
-                    });
+                    };
+                    if (notifications != null) {
+                        notifications.notifyIntegrationError(company, "XBZ", result.outcome().name(), message + ".");
+                    }
+                    throw providerError(message);
                 }
-                Summary summary = repository.publish(company, supplier, attempt, result.catalog());
+                var outcome = repository.publishWithChanges(company, supplier, attempt, result.catalog());
+                Summary summary = outcome.summary();
                 if (summary != null && summary.productCount() >= 500) {
                     try {
                         repository.refreshCatalogStatistics();
@@ -63,6 +79,10 @@ public class XbzCatalogSyncService {
                     }
                 }
                 recordOutcome(company, attempt, "CONNECTED");
+                if (notifications != null) {
+                    notifications.notifyPublishedStockChanges(company, outcome.stockTransitions());
+                    notifications.notifyXbzProductsRemoved(company, outcome.removedCatalog());
+                }
                 return new Result(summary, result.quota());
             } finally {
                 try {

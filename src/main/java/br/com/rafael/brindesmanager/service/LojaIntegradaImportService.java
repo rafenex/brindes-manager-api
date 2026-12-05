@@ -20,6 +20,7 @@ public class LojaIntegradaImportService {
     private final LojaIntegradaService settings;
     private final LojaIntegradaClient client;
     private final LojaIntegradaCatalogWriteRepository catalog;
+    private final NotificationService notifications;
 
     public Result importProducts(Long supplierId) {
         long company = currentUser.getCurrentCompanyId();
@@ -27,7 +28,11 @@ public class LojaIntegradaImportService {
         String token = settings.requireToken();
         var read = client.readCatalog(token);
         if (read.outcome() != LojaIntegradaClient.Outcome.CONNECTED) {
-            throw failure(read.outcome());
+            ResponseStatusException exception = failure(read.outcome());
+            if (notifications != null) {
+                notifications.notifyIntegrationError(company, "LOJA_INTEGRADA", "IMPORT_" + read.outcome().name(), exception.getReason());
+            }
+            throw exception;
         }
         var result = catalog.persist(company, supplier, read.catalog());
         return new Result(result.importedAt(), result.importedProducts(), result.importedVariants(),

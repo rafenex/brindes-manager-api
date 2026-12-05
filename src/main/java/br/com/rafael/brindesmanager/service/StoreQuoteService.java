@@ -38,6 +38,7 @@ public class StoreQuoteService {
     private final CustomerOrderService orders;
     private final AppUserRepository users;
     private final PlatformTransactionManager transactionManager;
+    private final NotificationService notifications;
 
     public record Summary(long id, String subject, OffsetDateTime receivedAt, String status, Long orderId, String pendingReason) {}
     public record Quote(long id, String subject, String sender, OffsetDateTime receivedAt, String status,
@@ -287,6 +288,9 @@ public class StoreQuoteService {
         jdbc.update("""
                 update store_quotes set status='CONVERTED',order_id=?,pending_reason=null where company_id=? and id=?
                 """, order.id(), company, id);
+        if (notifications != null) {
+            notifications.notifyNewQuoteOrder(company, id, order.id(), draft.name());
+        }
     }
 
     private Draft recoveredDraft(Quote quote, long company) {
@@ -309,8 +313,15 @@ public class StoreQuoteService {
     }
 
     private void pending(long company, long id, String reason) {
-        jdbc.update("update store_quotes set pending_reason=? where company_id=? and id=? and order_id is null",
+        int updated = jdbc.update("update store_quotes set pending_reason=? where company_id=? and id=? and order_id is null",
                 reason, company, id);
+        if (updated > 0 && notifications != null) {
+            String customerName = jdbc.query(
+                    "select draft->>'name' from store_quotes where company_id=? and id=?",
+                    (r, n) -> r.getString(1), company, id
+            ).stream().findFirst().orElse(null);
+            notifications.notifyNewQuotePending(company, id, customerName, reason);
+        }
     }
 
     public String orderOriginal(long company, long order) {

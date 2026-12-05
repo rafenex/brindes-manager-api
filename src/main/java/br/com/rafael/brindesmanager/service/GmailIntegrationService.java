@@ -34,6 +34,7 @@ public class GmailIntegrationService {
     private final StoreQuoteService quotes;
     private final TransactionTemplate transactions;
     private final Environment environment;
+    private final NotificationService notifications;
 
     public record Status(boolean configured, boolean connected, String mailbox, String sender, boolean automatic,
                          boolean schedulerEnabled, OffsetDateTime lastSyncAt, int imported, String error,
@@ -138,6 +139,11 @@ public class GmailIntegrationService {
             return true;
         } catch (GmailClient.Failure failure) {
             jdbc.update("update gmail_settings set error=? where company_id=?", failure.getMessage(), company);
+            if (notifications != null) {
+                notifications.notifyIntegrationError(company, "GMAIL",
+                        failure.authorization ? "OAUTH_CALLBACK_AUTH_FAILED" : "OAUTH_CALLBACK_FAILED",
+                        failure.getMessage());
+            }
             return false;
         }
     }
@@ -209,6 +215,11 @@ public class GmailIntegrationService {
             jdbc.update("""
                     update gmail_settings set last_sync_at=?,imported=?,error=?,authorization_failed=? where company_id=?
                     """, started, imported, failure.getMessage(), failure.authorization, company);
+            if (notifications != null) {
+                notifications.notifyIntegrationError(company, "GMAIL",
+                        failure.authorization ? "AUTHORIZATION_FAILED" : "SYNC_FAILED",
+                        failure.getMessage());
+            }
         }
         return status(company);
     }
