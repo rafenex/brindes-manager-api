@@ -176,8 +176,16 @@ public class ProductEditorService {
                 .filter(Objects::nonNull)
                 .distinct()
                 .toList();
+        List<String> variantSizes = request.variants().stream()
+                .map(VariantRequest::size)
+                .map(this::clean)
+                .filter(Objects::nonNull)
+                .distinct()
+                .limit(4)
+                .toList();
+        String characteristics = variantSizes.isEmpty() ? null : "Tamanhos: " + String.join(", ", variantSizes);
         var generatedSeo = seoService.generate(new ProductSeoService.Input(
-                reference, name, request.description(), categoryName, variantColors, null));
+                reference, name, request.description(), categoryName, variantColors, characteristics));
 
         String requestedTitle = seoService.validateTitle(request.seoTitle());
         String requestedDescription = seoService.validateDescription(request.seoDescription());

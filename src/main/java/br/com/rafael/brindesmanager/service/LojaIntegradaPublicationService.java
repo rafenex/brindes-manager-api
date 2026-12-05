@@ -446,13 +446,20 @@ public class LojaIntegradaPublicationService {
                 .filter(c -> c != null && !c.isBlank())
                 .distinct()
                 .toList();
+        List<String> sizes = delivery.variants().stream()
+                .map(item -> item.product().size())
+                .filter(s -> s != null && !s.isBlank())
+                .distinct()
+                .limit(4)
+                .toList();
+        String characteristics = sizes.isEmpty() ? null : "Tamanhos: " + String.join(", ", sizes);
         var generated = seoService.generate(new ProductSeoService.Input(
                 group.reference(),
                 group.name(),
                 group.description(),
                 group.categoryName(),
                 colors,
-                null
+                characteristics
         ));
         boolean alreadyPublished = existingRemote != null;
         if (alreadyPublished) {
