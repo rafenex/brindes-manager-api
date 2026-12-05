@@ -4,10 +4,12 @@ import br.com.rafael.brindesmanager.exception.BusinessException;
 import org.springframework.stereotype.Service;
 
 import java.text.Normalizer;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Service
@@ -17,12 +19,31 @@ public class ProductSeoService {
     public static final int MAX_DESCRIPTION_LENGTH = 320;
     public static final int MAX_SLUG_LENGTH = 200;
     private static final int GENERATED_SLUG_MAX = 160;
+    private static final Locale PT_BR = Locale.forLanguageTag("pt-BR");
 
     private static final Pattern SLUG_PATTERN = Pattern.compile("^[a-z0-9]+(?:-[a-z0-9]+)*$");
     private static final Pattern HTML_TAGS = Pattern.compile("<[^>]+>");
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
     private static final Pattern ACCENTS = Pattern.compile("\\p{M}+");
     private static final Pattern NON_ALNUM = Pattern.compile("[^a-z0-9]+");
+    private static final Pattern MEASUREMENT_TOKEN = Pattern.compile(
+            "^(\\d+(?:[.,]\\d+)?)(mah|ml|cm|mm|kg|mg|gb|tb|mb|kb|hz|khz|mhz|w|v|a|l|g|m|pol|\"|')$",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Set<String> LOWERCASE_CONNECTORS = Set.of(
+            "a", "o", "as", "os", "e", "ou", "de", "da", "do", "das", "dos",
+            "em", "na", "no", "nas", "nos", "com", "sem", "para", "por", "pelo", "pela",
+            "ao", "aos", "à", "às", "até", "sobre", "entre"
+    );
+
+    private static final Set<String> TECHNICAL_ACRONYMS = Set.of(
+            "USB", "LED", "NFC", "RFID", "RGB", "UV", "HD", "FHD", "UHD", "HDMI",
+            "PVC", "ABS", "EVA", "PET", "TNT", "PP", "PS", "TPU", "PU", "PE", "PC",
+            "LCD", "OLED", "GPS", "FM", "AM", "BT", "MP3", "MP4", "AUX", "AC", "DC",
+            "A3", "A4", "A5", "A6", "B5", "2D", "3D", "4K", "5G", "QI", "PD", "QC",
+            "IPX4", "IPX5", "IPX6", "IPX7", "IP54", "IP65", "IP67", "IP68", "BPA", "UVC"
+    );
 
     private static final Set<String> FEMININE_NOUNS = Set.of(
             "caneca", "garrafa", "mochila", "bolsa", "sacola", "pasta", "agenda",
@@ -30,7 +51,7 @@ public class ProductSeoService {
             "blusa", "toalha", "manta", "almofada", "luminaria", "caixa", "maleta",
             "carteira", "etiqueta", "capa", "faca", "tabua", "taca", "xicara", "bandeja",
             "cesta", "ecobag", "pochete", "viseira", "meia", "sombrinha", "balanca", "regua",
-            "calculadora", "bateria", "lanterna", "squeeze-termica"
+            "calculadora", "bateria", "lanterna", "squeeze-termica", "squeeze"
     );
 
     public record Input(
@@ -51,50 +72,48 @@ public class ProductSeoService {
     }
 
     public Generated generate(Input input) {
-        String name = cleanText(input.name());
+        String rawName = deduplicateAdjacentWords(cleanText(input.name()));
         String reference = cleanText(input.reference());
         String category = cleanText(input.categoryName());
         String description = stripHtml(input.description());
         String characteristics = cleanText(input.characteristics());
-        List<String> colors = cleanColors(input.colors());
+        List<String> colors = cleanColorsLowercase(input.colors());
 
-        String title = generateTitle(name, reference);
-        String slug = generateSlug(name, reference);
-        String metaDescription = generateDescription(name, category, description, colors, characteristics);
+        String title = generateTitle(rawName, reference);
+        String slug = generateSlug(rawName, reference);
+        String metaDescription = generateDescription(rawName, category, description, colors, characteristics);
         return new Generated(title, metaDescription, slug);
     }
 
     public String generateTitle(String rawName, String rawReference) {
-        String name = cleanText(rawName);
+        String normalizedName = normalizeProductNameForTitle(deduplicateAdjacentWords(cleanText(rawName)));
         String reference = cleanText(rawReference);
-        if (name.isEmpty() && reference.isEmpty()) {
+        if (normalizedName.isEmpty() && reference.isEmpty()) {
             return "Brinde Corporativo Personalizado";
         }
-        if (name.isEmpty()) {
+        if (normalizedName.isEmpty()) {
             return truncateWordBoundary(reference, MAX_TITLE_LENGTH);
         }
 
-        String commercialWord = alreadyMentionsPersonalized(name) ? "" : " " + personalizedAdjective(name);
+        String commercialWord = alreadyMentionsPersonalized(normalizedName) ? "" : " " + personalizedAdjective(normalizedName);
         String suffix = reference.isEmpty() ? "" : " - " + reference;
 
-        // If reference alone + separator exceeds max length, keep reference trimmed safely
         if (suffix.length() >= MAX_TITLE_LENGTH) {
             return truncateHard(reference, MAX_TITLE_LENGTH);
         }
 
-        String fullWithCommercial = name + commercialWord + suffix;
+        String fullWithCommercial = normalizedName + commercialWord + suffix;
         if (fullWithCommercial.length() <= MAX_TITLE_LENGTH) {
             return fullWithCommercial;
         }
 
-        // Try without adding commercial adjective if fullWithCommercial overflows
-        String withoutCommercial = name + suffix;
+        String withoutCommercial = normalizedName + suffix;
         if (withoutCommercial.length() <= MAX_TITLE_LENGTH) {
             return withoutCommercial;
         }
 
         int availableForName = MAX_TITLE_LENGTH - suffix.length();
-        String trimmedName = truncateWordBoundary(name, availableForName);
+        String trimmedName = truncateWordBoundary(normalizedName, availableForName);
         if (trimmedName.isEmpty()) {
             return truncateHard(reference, MAX_TITLE_LENGTH);
         }
@@ -102,7 +121,7 @@ public class ProductSeoService {
     }
 
     public String generateSlug(String rawName, String rawReference) {
-        String nameSlug = toSlugPart(rawName);
+        String nameSlug = toSlugPart(deduplicateAdjacentWords(cleanText(rawName)));
         String refSlug = toSlugPart(rawReference);
 
         if (nameSlug.isEmpty() && refSlug.isEmpty()) {
@@ -135,56 +154,63 @@ public class ProductSeoService {
             String rawName,
             String rawCategory,
             String rawDescription,
-            List<String> colors,
+            List<String> rawColors,
             String rawCharacteristics
     ) {
-        String name = cleanText(rawName);
-        String category = cleanText(rawCategory);
+        String cleanRawName = deduplicateAdjacentWords(cleanText(rawName));
+        String sentenceName = normalizeProductNameForSentence(cleanRawName);
         String description = stripHtml(rawDescription);
         String characteristics = cleanText(rawCharacteristics);
-        String adj = personalizedAdjective(name);
+        List<String> colors = cleanColorsLowercase(rawColors);
+        String adjLower = personalizedAdjective(cleanRawName).toLowerCase(PT_BR);
 
-        String lead = name.isEmpty()
-                ? "Brinde corporativo personalizado"
-                : (alreadyMentionsPersonalized(name) ? name : name + " " + adj);
-
-        String categoryPhrase = "";
-        if (!category.isEmpty() && !containsIgnoreCaseNormalized(lead, category)) {
-            categoryPhrase = " na categoria " + category;
+        String baseLead;
+        if (sentenceName.isEmpty()) {
+            baseLead = "Brinde corporativo personalizado";
+        } else if (alreadyMentionsPersonalized(sentenceName)) {
+            baseLead = sentenceName;
+        } else {
+            baseLead = sentenceName + " " + adjLower;
         }
 
-        String corporatePhrase = containsIgnoreCaseNormalized(lead, "brinde")
-                ? " para empresas e eventos"
-                : ", ideal para brindes corporativos";
+        String leadWithLogo = containsIgnoreCaseNormalized(baseLead, "logo")
+                ? baseLead
+                : baseLead + " com a logo da sua empresa";
+
+        String corporateSentence = containsIgnoreCaseNormalized(baseLead, "brinde")
+                ? "Ideal para ações corporativas e eventos."
+                : "Ideal para brindes corporativos e eventos.";
 
         String cta = "Solicite seu orçamento!";
+        String highlight = buildCommercialHighlight(colors, characteristics, description, cleanRawName);
 
-        String extra = buildCommercialHighlight(colors, characteristics, description, name);
-
-        // Assemble candidates from richest to most compact, prioritizing <= 160 chars
-        List<String> candidates = List.of(
-                joinSentences(lead + corporatePhrase + ".", extra, cta),
-                joinSentences(lead + categoryPhrase + corporatePhrase + ".", cta),
-                joinSentences(lead + corporatePhrase + ".", cta),
-                joinSentences(lead + ".", cta)
-        );
+        List<String> candidates = new ArrayList<>();
+        if (!highlight.isEmpty()) {
+            candidates.add(joinSentences(leadWithLogo + ".", highlight, corporateSentence, cta));
+            candidates.add(joinSentences(baseLead + ".", highlight, corporateSentence, cta));
+            candidates.add(joinSentences(leadWithLogo + ".", highlight, cta));
+        }
+        candidates.add(joinSentences(leadWithLogo + ".", corporateSentence, cta));
+        candidates.add(joinSentences(baseLead + ".", corporateSentence, cta));
+        candidates.add(joinSentences(leadWithLogo + ".", cta));
+        candidates.add(joinSentences(baseLead + ".", cta));
 
         for (String candidate : candidates) {
-            if (candidate.length() <= RECOMMENDED_DESCRIPTION_LENGTH) {
-                return candidate;
+            String deduped = deduplicateAdjacentWords(candidate);
+            if (deduped.length() <= RECOMMENDED_DESCRIPTION_LENGTH) {
+                return deduped;
             }
         }
 
-        // Fit lead + CTA within 160 chars preserving CTA
         int maxLead = RECOMMENDED_DESCRIPTION_LENGTH - cta.length() - 2;
         if (maxLead > 20) {
-            String trimmedLead = truncateWordBoundary(lead + corporatePhrase, maxLead);
+            String trimmedLead = truncateWordBoundary(baseLead, maxLead);
             String combined = ensureEndsWithPunctuation(trimmedLead) + " " + cta;
             if (combined.length() <= RECOMMENDED_DESCRIPTION_LENGTH) {
                 return combined;
             }
         }
-        return truncateWordBoundary(lead + ". " + cta, RECOMMENDED_DESCRIPTION_LENGTH);
+        return truncateWordBoundary(baseLead + ". " + cta, RECOMMENDED_DESCRIPTION_LENGTH);
     }
 
     public String validateTitle(String title) {
@@ -222,17 +248,117 @@ public class ProductSeoService {
         return trimSlug(slug, MAX_SLUG_LENGTH);
     }
 
+    static String normalizeProductNameForTitle(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String[] words = text.split("\\s+");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < words.length; i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(formatToken(words[i], i == 0, true));
+        }
+        return sb.toString();
+    }
+
+    static String normalizeProductNameForSentence(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String[] words = text.split("\\s+");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < words.length; i++) {
+            if (i > 0) sb.append(' ');
+            sb.append(formatToken(words[i], i == 0, false));
+        }
+        return sb.toString();
+    }
+
+    private static String formatToken(String token, boolean isFirstWord, boolean titleCase) {
+        if (token.isEmpty()) {
+            return token;
+        }
+        if (token.contains("-") && token.length() > 1) {
+            String upper = token.toUpperCase(PT_BR);
+            if ("WI-FI".equals(upper)) {
+                return "Wi-Fi";
+            }
+            if ("USB-C".equals(upper)) {
+                return "USB-C";
+            }
+            String[] parts = token.split("-", -1);
+            StringBuilder joined = new StringBuilder();
+            for (int i = 0; i < parts.length; i++) {
+                if (i > 0) joined.append('-');
+                joined.append(formatSingleWord(parts[i], isFirstWord && i == 0, titleCase));
+            }
+            return joined.toString();
+        }
+        return formatSingleWord(token, isFirstWord, titleCase);
+    }
+
+    private static String formatSingleWord(String word, boolean isFirstWord, boolean titleCase) {
+        if (word.isEmpty()) {
+            return word;
+        }
+        String stripped = word.replaceAll("^[(/\\[]+|[,.;:)/\\]]+$", "");
+        if (stripped.isEmpty()) {
+            return word;
+        }
+        int startIdx = word.indexOf(stripped);
+        String prefix = word.substring(0, startIdx);
+        String suffix = word.substring(startIdx + stripped.length());
+
+        String formatted = formatCoreWord(stripped, isFirstWord, titleCase);
+        return prefix + formatted + suffix;
+    }
+
+    private static String formatCoreWord(String word, boolean isFirstWord, boolean titleCase) {
+        String upper = word.toUpperCase(PT_BR);
+        if ("WIFI".equals(upper)) {
+            return "Wi-Fi";
+        }
+        if (TECHNICAL_ACRONYMS.contains(upper)) {
+            return upper;
+        }
+        Matcher measurement = MEASUREMENT_TOKEN.matcher(word);
+        if (measurement.matches()) {
+            String number = measurement.group(1);
+            String unit = measurement.group(2).toLowerCase(Locale.ROOT);
+            String normalizedUnit = switch (unit) {
+                case "mah" -> "mAh";
+                case "gb", "tb", "mb", "kb", "w", "v", "a", "l" -> unit.toUpperCase(Locale.ROOT);
+                case "hz" -> "Hz";
+                case "khz" -> "kHz";
+                case "mhz" -> "MHz";
+                default -> unit;
+            };
+            return number + normalizedUnit;
+        }
+        String lower = word.toLowerCase(PT_BR);
+        if (!titleCase) {
+            return isFirstWord ? capitalize(lower) : lower;
+        }
+        if (!isFirstWord && LOWERCASE_CONNECTORS.contains(lower)) {
+            return lower;
+        }
+        return capitalize(lower);
+    }
+
+    private static String capitalize(String lower) {
+        if (lower.isEmpty()) {
+            return lower;
+        }
+        return lower.substring(0, 1).toUpperCase(PT_BR) + lower.substring(1);
+    }
+
     private String buildCommercialHighlight(List<String> colors, String characteristics, String description, String name) {
         if (!colors.isEmpty()) {
-            List<String> sample = colors.stream().limit(3).toList();
-            String colorList = String.join(", ", sample);
-            if (colors.size() > 3) {
-                return "Disponível em " + colorList + " e mais cores.";
-            }
-            return "Disponível em " + colorList + ".";
+            return "Disponível em " + formatColorListPortuguese(colors) + ".";
         }
         if (!characteristics.isEmpty()) {
-            String snippet = truncateWordBoundary(characteristics, 55);
+            String normalizedChar = normalizeProductNameForSentence(characteristics);
+            String snippet = truncateWordBoundary(normalizedChar, 55);
             if (!snippet.isEmpty()) {
                 return ensureEndsWithPunctuation(snippet);
             }
@@ -240,23 +366,62 @@ public class ProductSeoService {
         if (!description.isEmpty() && !containsIgnoreCaseNormalized(name, description)) {
             String firstSentence = firstMeaningfulClause(description, name);
             if (!firstSentence.isEmpty()) {
-                return ensureEndsWithPunctuation(truncateWordBoundary(firstSentence, 58));
+                String normalizedSnippet = normalizeProductNameForSentence(firstSentence);
+                return ensureEndsWithPunctuation(truncateWordBoundary(normalizedSnippet, 58));
             }
         }
         return "";
+    }
+
+    private static String formatColorListPortuguese(List<String> colors) {
+        if (colors.size() == 1) {
+            return colors.getFirst();
+        }
+        if (colors.size() == 2) {
+            return colors.get(0) + " e " + colors.get(1);
+        }
+        if (colors.size() == 3) {
+            return colors.get(0) + ", " + colors.get(1) + " e " + colors.get(2);
+        }
+        return colors.get(0) + ", " + colors.get(1) + ", " + colors.get(2) + " e outras cores";
     }
 
     private static String firstMeaningfulClause(String description, String name) {
         String[] parts = description.split("[.!?;\\n]+");
         for (String part : parts) {
             String clean = cleanText(part);
-            if (clean.length() >= 12 && !containsIgnoreCaseNormalized(clean, "preço unitário estimado")
+            if (clean.length() >= 12
+                    && !containsIgnoreCaseNormalized(clean, "preço unitário estimado")
                     && !containsIgnoreCaseNormalized(clean, "disponibilidade está sujeita")
+                    && !containsIgnoreCaseNormalized(clean, "frete grátis")
+                    && !containsIgnoreCaseNormalized(clean, "melhor preço")
+                    && !containsIgnoreCaseNormalized(clean, "garantia vitalícia")
                     && !clean.equalsIgnoreCase(name)) {
                 return clean;
             }
         }
         return "";
+    }
+
+    private static String deduplicateAdjacentWords(String text) {
+        if (text == null || text.isBlank()) {
+            return "";
+        }
+        String[] tokens = text.split("\\s+");
+        StringBuilder sb = new StringBuilder();
+        String prevNormalized = null;
+        for (String token : tokens) {
+            String currentNormalized = normalizeAsciiLower(token.replaceAll("[,.;:!?]+$", ""));
+            if (!currentNormalized.isEmpty() && currentNormalized.equals(prevNormalized)) {
+                continue;
+            }
+            if (!sb.isEmpty()) {
+                sb.append(' ');
+            }
+            sb.append(token);
+            prevNormalized = currentNormalized;
+        }
+        return sb.toString();
     }
 
     private static String joinSentences(String... parts) {
@@ -374,13 +539,13 @@ public class ProductSeoService {
         return clean.length() <= maxLength ? clean : clean.substring(0, maxLength).strip();
     }
 
-    private static List<String> cleanColors(List<String> colors) {
+    private static List<String> cleanColorsLowercase(List<String> colors) {
         if (colors == null || colors.isEmpty()) {
             return List.of();
         }
         var unique = new LinkedHashSet<String>();
         for (String c : colors) {
-            String clean = cleanText(c);
+            String clean = cleanText(c).toLowerCase(PT_BR);
             if (!clean.isEmpty()) {
                 unique.add(clean);
             }
