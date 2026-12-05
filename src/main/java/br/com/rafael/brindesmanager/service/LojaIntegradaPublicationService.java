@@ -436,7 +436,11 @@ public class LojaIntegradaPublicationService {
             for (var option : options) {
                 Long optionId = resourceId(option.asText());
                 if (optionId == null) throw conflict("A Loja Integrada devolveu uma opção de grade inválida.");
-                store.associateImages(session, parent, optionId, imageIds);
+                try {
+                    store.associateImages(session, parent, optionId, imageIds);
+                } catch (ResponseStatusException failure) {
+                    if (!isImageAssociationRejection(failure)) throw failure;
+                }
             }
         }
         publications.completeVariant(company, local, variant.id(), fingerprint);
@@ -571,6 +575,12 @@ public class LojaIntegradaPublicationService {
             }
         }
         return gallery;
+    }
+
+    private static boolean isImageAssociationRejection(ResponseStatusException failure) {
+        return failure.getStatusCode().value() == 409
+                && failure.getReason() != null
+                && failure.getReason().contains("associar imagens à opção de grade");
     }
 
     private static boolean isImageRejection(ResponseStatusException failure) {
