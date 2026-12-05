@@ -62,11 +62,12 @@ public class LojaIntegradaPublicationService {
             publications.begin(company, productId);
             try {
                 Delivery delivery = validate(company, product);
+                var warnings = new LinkedHashSet<String>();
                 publish(company, new Session(credentials.requireToken(company, "publicar"), () -> {
                     heartbeat.run();
                     renew.run();
-                }), product, delivery);
-                return finish(company, productId, "PUBLISHED");
+                }), product, delivery, warnings);
+                return finish(company, productId, "PUBLISHED", List.copyOf(warnings));
             } catch (ResponseStatusException failure) {
                 publications.finish(company, productId, "FAILED", failure.getReason());
                 throw failure;
@@ -83,12 +84,13 @@ public class LojaIntegradaPublicationService {
                 heartbeat.run();
                 renew.run();
             });
-            updateLinked(company, session, product, delivery);
-            return finish(company, productId, "PUBLISHED");
+            var warnings = new LinkedHashSet<String>();
+            updateLinked(company, session, product, delivery, warnings);
+            return finish(company, productId, "PUBLISHED", List.copyOf(warnings));
         });
     }
 
-    private void updateLinked(long company, Session session, Product product, Delivery delivery) {
+    private void updateLinked(long company, Session session, Product product, Delivery delivery, LinkedHashSet<String> warnings) {
         var group = product.group();
         long local = group.id();
         var root = readLinked(company, session, local, null, delivery.sku(), delivery.simple() ? "normal" : "atributo", null);
@@ -126,7 +128,7 @@ public class LojaIntegradaPublicationService {
         var urls = new LinkedHashSet<>(group.imageUrls());
         delivery.variants().forEach(item -> urls.addAll(images(item.product())));
         var gallery = publishImages(company, session, local, parent, urls, root,
-                imageOwners(group.reference(), delivery), new ArrayList<>());
+                imageOwners(group.reference(), delivery), warnings);
         if (delivery.simple()) {
             Long stock = delivery.variants().isEmpty() ? null : delivery.variants().getFirst().product().stockQuantity();
             store.updatePriceAndStock(session, root, group.salePrice(), stock);
@@ -147,7 +149,12 @@ public class LojaIntegradaPublicationService {
                         .filter(Objects::nonNull)
                         .map(image -> store.associationImageId(session, image))
                         .distinct().toList();
-                store.associateImages(session, parent, resourceId(child.path("variacoes").get(0).asText()), imageIds, true);
+                try {
+                    store.associateImages(session, parent, resourceId(child.path("variacoes").get(0).asText()), imageIds, true);
+                } catch (ResponseStatusException failure) {
+                    if (!isImageAssociationRejection(failure)) throw failure;
+                    warnings.add(associationWarning(variant));
+                }
             }
             for (long obsolete : publications.obsoleteVariants(company, local, children.keySet().stream().toList())) {
                 var child = store.read(session, obsolete);
@@ -206,7 +213,7 @@ public class LojaIntegradaPublicationService {
                 });
                 var remote = store.read(session, link.externalId());
                 store.updateProduct(session, remote, store.productPayload(remote).put("ativo", false), "retirar produto");
-                return finish(company, productId, "WITHDRAWN");
+                return finish(company, productId, "WITHDRAWN", List.of());
             } catch (ResponseStatusException failure) {
                 publications.finish(company, productId, "FAILED", failure.getReason());
                 throw failure;
@@ -214,9 +221,9 @@ public class LojaIntegradaPublicationService {
         });
     }
 
-    private Status finish(long company, long product, String state) {
+    private Status finish(long company, long product, String state, List<String> warnings) {
         publications.finish(company, product, state, null);
-        return new Status(state, null, "PUBLISHED".equals(state));
+        return new Status(state, null, "PUBLISHED".equals(state), warnings);
     }
 
     private Delivery validate(long company, Product product) {
@@ -316,7 +323,7 @@ public class LojaIntegradaPublicationService {
         return invalid.replaceAll("-");
     }
 
-    private void publish(long company, Session session, Product product, Delivery delivery) {
+    private void publish(long company, Session session, Product product, Delivery delivery, LinkedHashSet<String> warnings) {
         var group = product.group();
         long local = group.id();
         String type = delivery.simple() ? "normal" : "atributo";
@@ -359,7 +366,6 @@ public class LojaIntegradaPublicationService {
         publications.link(company, local, null, external, null);
         if (existing == null) root = store.productPayload(store.read(session, external)).setAll(root);
 
-        var warnings = new ArrayList<String>();
         var parentImages = new LinkedHashSet<>(group.imageUrls());
         delivery.variants().forEach(variant -> parentImages.addAll(images(variant.product())));
         var gallery = publishImages(company, session, local, external, parentImages, existing,
@@ -383,7 +389,7 @@ public class LojaIntegradaPublicationService {
             }
             for (var variant : delivery.variants()) {
                 publishVariant(company, session, product, external, grade, variant,
-                        existingVariants.get(variant.product().id()), parentImageIds);
+                        existingVariants.get(variant.product().id()), parentImageIds, warnings);
             }
             var current = delivery.variants().stream().map(variant -> variant.product().id()).toList();
             for (long obsolete : publications.obsoleteVariants(company, local, current)) {
@@ -398,14 +404,14 @@ public class LojaIntegradaPublicationService {
     }
 
     private void publishVariant(long company, Session session, Product product, long parent, Long grade, Variation item,
-                                JsonNode previous, Map<String, Long> parentImageIds) {
+                                JsonNode previous, Map<String, Long> parentImageIds, LinkedHashSet<String> warnings) {
         long local = product.group().id();
         var variant = item.product();
         String name = variant.commercialName() != null ? variant.commercialName()
                 : variant.name() == null ? product.group().name() : variant.name();
         String description = product.editedDescription() || variant.description() == null
                 ? product.group().description() : variant.description();
-        var imageIds = images(variant).stream().map(parentImageIds::get).distinct().toList();
+        var imageIds = images(variant).stream().map(parentImageIds::get).filter(Objects::nonNull).distinct().toList();
         String label = item.label();
         var payload = store.productPayload(previous)
                 .put("sku", item.sku()).put("nome", name)
@@ -428,6 +434,7 @@ public class LojaIntegradaPublicationService {
         store.stock(session, external, variant.stockQuantity());
         store.put(session, PRODUCTS + "/" + external, payload.put("ativo", variant.active()).put("removido", false),
                 "atualizar variação");
+        boolean associationFailed = false;
         if (!imageIds.isEmpty()) {
             var options = payload.path("variacoes");
             if (!options.isArray() || options.isEmpty()) {
@@ -436,10 +443,18 @@ public class LojaIntegradaPublicationService {
             for (var option : options) {
                 Long optionId = resourceId(option.asText());
                 if (optionId == null) throw conflict("A Loja Integrada devolveu uma opção de grade inválida.");
-                store.associateImages(session, parent, optionId, imageIds);
+                try {
+                    store.associateImages(session, parent, optionId, imageIds);
+                } catch (ResponseStatusException failure) {
+                    if (!isImageAssociationRejection(failure)) throw failure;
+                    associationFailed = true;
+                    warnings.add(associationWarning(variant));
+                }
             }
         }
-        publications.completeVariant(company, local, variant.id(), fingerprint);
+        if (!associationFailed) {
+            publications.completeVariant(company, local, variant.id(), fingerprint);
+        }
     }
 
     private JsonNode resolve(long company, Session session, long product, Long variant, Long imported,
@@ -514,7 +529,7 @@ public class LojaIntegradaPublicationService {
 
     private Map<String, JsonNode> publishImages(long company, Session session, long product, long external,
                                             java.util.Collection<String> urls, JsonNode existing,
-                                            Map<String, String> owners, List<String> warnings) {
+                                            Map<String, String> owners, LinkedHashSet<String> warnings) {
         var gallery = new HashMap<String, JsonNode>();
         List<JsonNode> remote = null;
         int nextPosition = publications.imagePosition(company, product, external);
@@ -571,6 +586,16 @@ public class LojaIntegradaPublicationService {
             }
         }
         return gallery;
+    }
+
+    private static String associationWarning(Variant variant) {
+        return "Não foi possível associar as imagens à opção de grade da variação " + variant.reference() + ".";
+    }
+
+    private static boolean isImageAssociationRejection(ResponseStatusException failure) {
+        return failure.getStatusCode().value() == 409
+                && failure.getReason() != null
+                && failure.getReason().contains("associar imagens à opção de grade");
     }
 
     private static boolean isImageRejection(ResponseStatusException failure) {
