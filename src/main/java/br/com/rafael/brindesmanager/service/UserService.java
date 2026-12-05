@@ -1,7 +1,9 @@
 package br.com.rafael.brindesmanager.service;
 
 import br.com.rafael.brindesmanager.dto.request.CreateUserRequest;
+import br.com.rafael.brindesmanager.dto.request.InviteUserRequest;
 import br.com.rafael.brindesmanager.dto.request.UpdateUserRequest;
+import br.com.rafael.brindesmanager.dto.response.InvitationResponse;
 import br.com.rafael.brindesmanager.dto.response.UserResponse;
 import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.enums.UserRole;
@@ -10,10 +12,11 @@ import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.repository.AppUserRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -24,24 +27,34 @@ public class UserService {
 
     private final AppUserRepository appUserRepository;
     private final CurrentUserService currentUserService;
-    private final PasswordEncoder passwordEncoder;
+    private final InvitationService invitationService;
+
+    public UserResponse create(CreateUserRequest request) {
+        throw new ResponseStatusException(
+                HttpStatus.FORBIDDEN,
+                "Cadastro direto desabilitado. Utilize o envio de convite por e-mail."
+        );
+    }
 
     @Transactional
-    public UserResponse create(CreateUserRequest request) {
-        if (appUserRepository.existsByEmailIgnoreCase(request.email())) {
-            throw new BusinessException("Já existe um usuário com esse e-mail");
-        }
+    public InvitationResponse inviteCommonUser(InviteUserRequest request) {
+        AppUser actor = currentUserService.getCurrentUser();
+        verifyCanManageCompanyUsers(actor);
+        return invitationService.createInvitation(actor, actor.getCompany(), request.email(), UserRole.USER);
+    }
 
-        AppUser currentUser = currentUserService.getCurrentUser();
-        AppUser user = AppUser.builder()
-                .name(request.name())
-                .email(request.email())
-                .password(passwordEncoder.encode(request.password()))
-                .role(UserRole.USER)
-                .company(currentUser.getCompany())
-                .build();
+    @Transactional(readOnly = true)
+    public List<InvitationResponse> listCompanyInvitations() {
+        AppUser actor = currentUserService.getCurrentUser();
+        verifyCanManageCompanyUsers(actor);
+        return invitationService.listCompanyUserInvitations(actor.getCompany().getId());
+    }
 
-        return toResponse(appUserRepository.save(user));
+    @Transactional
+    public InvitationResponse resendCompanyInvitation(Long invitationId) {
+        AppUser actor = currentUserService.getCurrentUser();
+        verifyCanManageCompanyUsers(actor);
+        return invitationService.resendInvitation(actor, invitationId, false);
     }
 
     @Transactional(readOnly = true)
@@ -57,9 +70,10 @@ public class UserService {
     public UserResponse findForEdit(Long id) {
         AppUser actor = currentUserService.getCurrentUser();
         verifyAdministrator(actor, id);
-        return appUserRepository.findByIdAndCompanyIdAndDeletedAtIsNull(id, actor.getCompany().getId())
-                .map(this::toResponse)
+        AppUser target = appUserRepository.findByIdAndCompanyIdAndDeletedAtIsNull(id, actor.getCompany().getId())
                 .orElseThrow(() -> new NotFoundException("Conta de usuário indisponível"));
+        verifyTargetNotProtectedFromActor(actor, target);
+        return toResponse(target);
     }
 
     @Transactional
@@ -94,15 +108,31 @@ public class UserService {
                 .orElseThrow(() -> new AccessDeniedException("Acesso à gestão de usuários negado"));
         verifyAdministrator(actor, id);
 
-        return locked.stream()
+        AppUser target = locked.stream()
                 .filter(user -> user.getId().equals(id) && user.getDeletedAt() == null)
                 .findFirst()
                 .orElseThrow(() -> new NotFoundException("Conta de usuário indisponível"));
+        verifyTargetNotProtectedFromActor(actor, target);
+        return target;
+    }
+
+    private void verifyCanManageCompanyUsers(AppUser actor) {
+        if (!Boolean.TRUE.equals(actor.getActive())
+                || (actor.getRole() != UserRole.ADMIN && actor.getRole() != UserRole.SUPER_ADMIN)) {
+            throw new AccessDeniedException("Acesso à gestão de usuários negado");
+        }
     }
 
     private void verifyAdministrator(AppUser actor, Long targetId) {
-        if (!Boolean.TRUE.equals(actor.getActive()) || actor.getRole() != UserRole.ADMIN || actor.getId().equals(targetId)) {
+        verifyCanManageCompanyUsers(actor);
+        if (actor.getId().equals(targetId)) {
             throw new AccessDeniedException("Acesso à gestão desta conta negado");
+        }
+    }
+
+    private void verifyTargetNotProtectedFromActor(AppUser actor, AppUser target) {
+        if (target.getRole() == UserRole.SUPER_ADMIN && actor.getRole() != UserRole.SUPER_ADMIN) {
+            throw new AccessDeniedException("Não é permitido alterar ou excluir uma conta SUPER_ADMIN");
         }
     }
 
