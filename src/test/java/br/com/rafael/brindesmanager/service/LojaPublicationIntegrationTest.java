@@ -605,6 +605,23 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         }
     }
 
+    @Test
+    void skipsInvalidImageAndPublishesProductAndAllVariationsWithValidImages() {
+        var owner = fixture();
+        configure(owner, "test-token-invalid-image");
+        long id = grouped(owner, "00708", "00708-A", "00708-B");
+        jdbc.update("update catalog_variants set image_url = 'https://cdn.example.test/invalid.jpg' where reference = '00708-A'");
+        jdbc.update("update catalog_variants set image_url = 'https://cdn.example.test/valid.jpg' where reference = '00708-B'");
+        store.rejectedImageUrls.add("https://cdn.example.test/invalid.jpg");
+
+        var response = publish(owner, id);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(store.images).hasSize(1);
+        assertThat(store.products.values().stream()
+                .filter(node -> "atributo_opcao".equals(node.path("tipo").asText()))
+                .count()).isEqualTo(2);
+    }
+
     private void configure(Fixture owner, String token) {
         settingsCompanies.add(owner.company());
         assertThat(call(owner.token(), HttpMethod.PUT, SETTINGS, Map.of("token", token)).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -673,6 +690,7 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         private volatile CountDownLatch continueCategoryRead;
         private boolean rateLimited;
         volatile int failReadsWithStatus;
+        final java.util.Set<String> rejectedImageUrls = java.util.concurrent.ConcurrentHashMap.newKeySet();
         private int limitSeconds;
 
         JsonNode exchange(String token, String method, String request, JsonNode payload) {
@@ -766,6 +784,9 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
                 lost(row.path("tipo").asText().equals("atributo") ? "parent" : "child");
                 lost(row.path("sku").asText());
             } else if (path.equals("/v1/produto_imagem")) {
+                if (rejectedImageUrls.contains(payload.path("imagem_url").asText())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "A Loja Integrada rejeitou a operação de enviar imagem.");
+                }
                 long productId = LojaIntegradaPublicationStore.resourceId(payload.path("produto").asText());
                 assertThat(products.get(productId).path("tipo").asText()).isNotEqualTo("atributo_opcao");
                 var persisted = row.deepCopy();
