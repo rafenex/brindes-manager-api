@@ -43,7 +43,24 @@ public class ProductEditorService {
                           @DecimalMin("0.00") @Digits(integer = 10, fraction = 2) BigDecimal sourcePrice,
                           @NotNull @Size(max = 30) List<String> imageUrls,
                           Long simpleVariantId, @PositiveOrZero Long simpleStock, String revision,
-                          @NotNull @Size(max = 25000) List<@NotNull @Valid VariantRequest> variants) {}
+                          @NotNull @Size(max = 25000) List<@NotNull @Valid VariantRequest> variants,
+                          @Size(max = 70) String seoTitle,
+                          @Size(max = 320) String seoDescription,
+                          @Size(max = 200) String seoSlug,
+                          Boolean seoTitleCustom,
+                          Boolean seoDescriptionCustom,
+                          Boolean seoSlugCustom) {
+        public Request(String reference, String name, String description, Long categoryId, Long supplierId, String newCategoryName,
+                       BigDecimal salePrice, BigDecimal sourcePrice, List<String> imageUrls, Long simpleVariantId,
+                       Long simpleStock, String revision, List<VariantRequest> variants) {
+            this(reference, name, description, categoryId, supplierId, newCategoryName, salePrice, sourcePrice, imageUrls,
+                    simpleVariantId, simpleStock, revision, variants, null, null, null, null, null, null);
+        }
+    }
+
+    public record SeoSuggestRequest(Long productId, @Size(max = 150) String reference, @Size(max = 250) String name,
+                                    @Size(max = 16000) String description, Long categoryId, @Size(max = 100) String newCategoryName,
+                                    List<String> colors) {}
 
     public record VariantRequest(Long id, @Size(max = 150) String reference, @Size(max = 100) String color,
                                  @Size(max = 100) String size, @PositiveOrZero Long stock,
@@ -55,10 +72,16 @@ public class ProductEditorService {
     public record Product(long id, String source, String reference, String name, String description, Long categoryId, Long supplierId,
                           BigDecimal salePrice, BigDecimal sourcePrice, BigDecimal markupPercent,
                           List<String> imageUrls, Variant simpleVariant, List<Variant> variants,
-                          String revision) {}
+                          String revision,
+                          String seoTitle, String seoDescription, String seoSlug,
+                          boolean seoTitleCustom, boolean seoDescriptionCustom, boolean seoSlugCustom,
+                          boolean seoSlugLocked) {}
 
     private record Row(long id, String source, String reference, String name, String description, Long categoryId, Long supplierId,
-                       BigDecimal salePrice, String imageUrls, String updatedAt) {}
+                       BigDecimal salePrice, String imageUrls, String updatedAt,
+                       String seoTitle, String seoDescription, String seoSlug,
+                       boolean seoTitleCustom, boolean seoDescriptionCustom, boolean seoSlugCustom,
+                       boolean seoSlugLocked) {}
     private record Option(Variant variant, boolean simple) {}
 
     private final JdbcTemplate jdbc;
@@ -68,6 +91,24 @@ public class ProductEditorService {
     private final ManualProductService manualProducts;
     private final CatalogPricingService pricing;
     private final SupplierService suppliers;
+    private final ProductSeoService seoService;
+
+    @Transactional(readOnly = true)
+    public ProductSeoService.Generated suggestSeo(SeoSuggestRequest request) {
+        long company = currentUser.getCurrentCompanyId();
+        String categoryName = clean(request.newCategoryName());
+        if (categoryName == null && request.categoryId() != null) {
+            categoryName = categoryName(company, request.categoryId());
+        }
+        return seoService.generate(new ProductSeoService.Input(
+                request.reference(),
+                request.name(),
+                request.description(),
+                categoryName,
+                request.colors(),
+                null
+        ));
+    }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Product read(long id) {
@@ -91,7 +132,9 @@ public class ProductEditorService {
         long id = jdbc.queryForObject("select product_id from catalog_variants where id = ?", Long.class, created.id());
         return save(company, id, new Request(request.reference(), request.name(), request.description(),
                 created.categoryId(), request.supplierId(), null, request.salePrice(), request.sourcePrice(), request.imageUrls(),
-                request.variants().isEmpty() ? created.id() : null, request.simpleStock(), null, request.variants()), true);
+                request.variants().isEmpty() ? created.id() : null, request.simpleStock(), null, request.variants(),
+                request.seoTitle(), request.seoDescription(), request.seoSlug(),
+                request.seoTitleCustom(), request.seoDescriptionCustom(), request.seoSlugCustom()), true);
     }
 
     @Transactional
@@ -126,18 +169,86 @@ public class ProductEditorService {
                 throw new ProductReferenceConflictException(reference);
             }
         }
+        String categoryName = categoryName(company, categoryId);
+        List<String> variantColors = request.variants().stream()
+                .map(VariantRequest::color)
+                .map(this::clean)
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        var generatedSeo = seoService.generate(new ProductSeoService.Input(
+                reference, name, request.description(), categoryName, variantColors, null));
+
+        String requestedTitle = seoService.validateTitle(request.seoTitle());
+        String requestedDescription = seoService.validateDescription(request.seoDescription());
+        String requestedSlug = current.seoSlugLocked() ? current.seoSlug() : seoService.validateSlug(request.seoSlug());
+
+        boolean titleCustom;
+        String finalSeoTitle;
+        if (requestedTitle != null) {
+            finalSeoTitle = requestedTitle;
+            titleCustom = request.seoTitleCustom() != null
+                    ? request.seoTitleCustom()
+                    : (current.seoTitleCustom() || !Objects.equals(requestedTitle, generatedSeo.seoTitle()));
+        } else if (!creating && current.seoTitleCustom() && current.seoTitle() != null) {
+            finalSeoTitle = current.seoTitle();
+            titleCustom = true;
+        } else {
+            finalSeoTitle = generatedSeo.seoTitle();
+            titleCustom = false;
+        }
+
+        boolean descriptionCustom;
+        String finalSeoDescription;
+        if (requestedDescription != null) {
+            finalSeoDescription = requestedDescription;
+            descriptionCustom = request.seoDescriptionCustom() != null
+                    ? request.seoDescriptionCustom()
+                    : (current.seoDescriptionCustom() || !Objects.equals(requestedDescription, generatedSeo.seoDescription()));
+        } else if (!creating && current.seoDescriptionCustom() && current.seoDescription() != null) {
+            finalSeoDescription = current.seoDescription();
+            descriptionCustom = true;
+        } else {
+            finalSeoDescription = generatedSeo.seoDescription();
+            descriptionCustom = false;
+        }
+
+        boolean slugCustom;
+        String finalSeoSlug;
+        if (current.seoSlugLocked()) {
+            finalSeoSlug = current.seoSlug();
+            slugCustom = current.seoSlugCustom();
+        } else if (requestedSlug != null) {
+            finalSeoSlug = requestedSlug;
+            slugCustom = request.seoSlugCustom() != null
+                    ? request.seoSlugCustom()
+                    : (current.seoSlugCustom() || !Objects.equals(requestedSlug, generatedSeo.seoSlug()));
+        } else if (!creating && current.seoSlugCustom() && current.seoSlug() != null) {
+            finalSeoSlug = current.seoSlug();
+            slugCustom = true;
+        } else {
+            finalSeoSlug = generatedSeo.seoSlug();
+            slugCustom = false;
+        }
+
         jdbc.update("""
                 update catalog_company_products
                 set supplier_id = ?, display_reference = ?, display_name = ?,
                     display_description = case when ? then null when ? then ? else display_description end, category_id = ?,
                     category_overridden = case when category_id is distinct from ? then true else category_overridden end,
                     sale_price = ?, markup_percent = case when sale_price is distinct from ? then null else markup_percent end,
-                    image_urls = cast(? as jsonb), updated_at = now()
+                    image_urls = cast(? as jsonb),
+                    seo_title = ?, seo_description = ?, seo_slug = ?,
+                    seo_title_custom = ?, seo_description_custom = ?, seo_slug_custom = ?,
+                    updated_at = now()
                 where company_id = ? and product_id = ?
                 """, supplier, manual ? null : reference, manual ? null : name, manual,
                 !Objects.equals(Objects.toString(current.description(), ""), Objects.toString(request.description(), "")),
                 Objects.toString(request.description(), ""),
-                manual ? null : categoryId, manual ? null : categoryId, request.salePrice(), request.salePrice(), gallery, company, id);
+                manual ? null : categoryId, manual ? null : categoryId, request.salePrice(), request.salePrice(), gallery,
+                finalSeoTitle, finalSeoDescription, finalSeoSlug,
+                titleCustom, descriptionCustom, slugCustom,
+                company, id);
 
         Map<Long, Option> byId = existing.stream()
                 .collect(Collectors.toMap(option -> option.variant().id(), Function.identity()));
@@ -259,7 +370,10 @@ public class ProductEditorService {
         return new Product(id, product.source(), product.reference(), product.name(), product.description(),
                 product.categoryId(), product.supplierId(), product.salePrice(), origin, CatalogPricingService.calculateMarkup(origin, product.salePrice()),
                 images, simple == null ? null : simple.variant(),
-                simple == null ? options.stream().map(Option::variant).toList() : List.of(), revision(product, options));
+                simple == null ? options.stream().map(Option::variant).toList() : List.of(), revision(product, options),
+                product.seoTitle(), product.seoDescription(), product.seoSlug(),
+                product.seoTitleCustom(), product.seoDescriptionCustom(), product.seoSlugCustom(),
+                product.seoSlugLocked());
     }
 
     private Row product(long company, long id, boolean lock) {
@@ -268,15 +382,32 @@ public class ProductEditorService {
                        coalesce(cp.display_name, p.name, p.reference) as name,
                        """ + CatalogQueryRepository.PRODUCT_DESCRIPTION + """
                        as description,
-                       coalesce(cp.category_id, p.category_id) as category_id, cp.supplier_id, cp.sale_price, cp.image_urls, cp.updated_at
+                       coalesce(cp.category_id, p.category_id) as category_id, cp.supplier_id, cp.sale_price, cp.image_urls, cp.updated_at,
+                       cp.seo_title, cp.seo_description, cp.seo_slug,
+                       cp.seo_title_custom, cp.seo_description_custom, cp.seo_slug_custom,
+                       (p.loja_integrada_id is not null or exists (
+                           select 1 from loja_publications lp
+                           where lp.company_id = cp.company_id and lp.product_id = p.id and lp.external_id is not null
+                       )) as seo_slug_locked
                 from catalog_company_products cp join catalog_products p on p.id = cp.product_id
                 where cp.company_id = ? and p.id = ? and p.active
                   and (p.owner_company_id = cp.company_id or p.owner_company_id is null)
                 """ + (lock ? " for update of cp" : ""), (rs, row) -> new Row(rs.getLong("id"), rs.getString("source"),
                 rs.getString("reference"), rs.getString("name"), rs.getString("description"),
                 rs.getObject("category_id", Long.class), rs.getLong("supplier_id"), rs.getBigDecimal("sale_price"), rs.getString("image_urls"),
-                rs.getString("updated_at")),
+                rs.getString("updated_at"),
+                rs.getString("seo_title"), rs.getString("seo_description"), rs.getString("seo_slug"),
+                rs.getBoolean("seo_title_custom"), rs.getBoolean("seo_description_custom"), rs.getBoolean("seo_slug_custom"),
+                rs.getBoolean("seo_slug_locked")),
                 company, id).stream().findFirst().orElseThrow(() -> new NotFoundException("Produto não encontrado"));
+    }
+
+    private String categoryName(long company, Long categoryId) {
+        if (categoryId == null) {
+            return null;
+        }
+        return jdbc.query("select name from categories where company_id = ? and id = ?",
+                (rs, row) -> rs.getString(1), company, categoryId).stream().findFirst().orElse(null);
     }
 
     private List<Option> options(long company, long id, String productReference) {

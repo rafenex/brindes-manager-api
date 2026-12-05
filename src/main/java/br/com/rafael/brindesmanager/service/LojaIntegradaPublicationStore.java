@@ -23,6 +23,7 @@ import java.util.Objects;
 class LojaIntegradaPublicationStore {
     static final String PRODUCTS = "/v1/produto";
     static final String IMAGES = "/v1/produto_imagem";
+    static final String SEO = "/v1/seo";
     private static final String GRADES = "/v1/grades";
     private static final String COLOR_GRADE_NAME = "Brindes Manager - Cor";
     private static final List<String> PRODUCT_FIELDS = List.of("sku", "nome", "tipo", "ativo", "id_externo",
@@ -99,6 +100,27 @@ class LojaIntegradaPublicationStore {
         if (!productPayload(previous).equals(desired)) {
             put(session, PRODUCTS + "/" + id(previous), desired, operation);
         }
+    }
+
+    void syncSeo(Session session, long seoId, String title, String description) {
+        String desiredTitle = Objects.toString(title, "").strip();
+        String desiredDescription = Objects.toString(description, "").strip();
+        if (desiredTitle.isEmpty() && desiredDescription.isEmpty()) {
+            return;
+        }
+        var current = get(session, SEO + "/" + seoId, "consultar SEO");
+        String remoteTitle = current.path("title").asText("").strip();
+        String remoteDescription = current.path("description").asText("").strip();
+        if (desiredTitle.equals(remoteTitle) && desiredDescription.equals(remoteDescription)) {
+            return;
+        }
+        var payload = json.createObjectNode()
+                .put("title", desiredTitle)
+                .put("description", desiredDescription);
+        if (current.has("keyword") && !current.path("keyword").isNull()) {
+            payload.put("keyword", current.path("keyword").asText(""));
+        }
+        put(session, SEO + "/" + seoId, payload, "atualizar SEO");
     }
 
     void updatePriceAndStock(Session session, JsonNode previous, BigDecimal amount, Long quantity) {

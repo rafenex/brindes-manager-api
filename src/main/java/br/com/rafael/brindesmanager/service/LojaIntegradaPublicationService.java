@@ -51,6 +51,7 @@ public class LojaIntegradaPublicationService {
     private final LojaIntegradaPublicationStore store;
     private final ObjectMapper mapper;
     private final NotificationService notifications;
+    private final ProductSeoService seoService;
 
     public Status publish(long productId) {
         return publish(currentUser.getCurrentCompanyId(), productId, false, () -> {});
@@ -173,6 +174,8 @@ public class LojaIntegradaPublicationService {
             }
         }
         store.updateProduct(session, root, desired, "atualizar produto");
+        var seo = resolveAndPersistSeo(company, product, delivery, root);
+        syncRemoteSeo(session, root, seo);
     }
 
     private JsonNode readLinked(long company, Session session, long product, Long variant, String sku, String type,
@@ -366,12 +369,16 @@ public class LojaIntegradaPublicationService {
                 }
             }
         }
+        var seo = resolveAndPersistSeo(company, product, delivery, existing);
         long category = store.category(session, group.categoryName());
         publications.category(company, group.categoryId(), category);
         var root = store.productPayload(existing)
                 .put("sku", delivery.sku()).put("nome", group.name()).put("tipo", type);
         root.put("descricao_completa", parentDescription(product, delivery));
         root.putArray("categorias").add("/api/v1/categoria/" + category + "/");
+        if (existing == null && seo.seoSlug() != null && !seo.seoSlug().isBlank()) {
+            root.put("apelido", seo.seoSlug());
+        }
         if (grade != null && existing == null) {
             root.putArray("grades").add("/api/v1/grades/" + grade);
         }
@@ -379,7 +386,18 @@ public class LojaIntegradaPublicationService {
                 ? create(company, session, local, null, delivery.sku(), root)
                 : id(existing);
         publications.link(company, local, null, external, null);
-        if (existing == null) root = store.productPayload(store.read(session, external)).setAll(root);
+        JsonNode remoteParent = existing;
+        if (existing == null) {
+            remoteParent = store.read(session, external);
+            String remoteApelido = ProductSeoService.normalizeExistingSlug(remoteParent.path("apelido").asText(""));
+            if (remoteApelido != null) {
+                publications.preservePublishedSlug(company, local, remoteApelido);
+            }
+            root = store.productPayload(remoteParent).setAll(root);
+            if (remoteParent.hasNonNull("apelido") && !remoteParent.path("apelido").asText("").isBlank()) {
+                root.put("apelido", remoteParent.path("apelido").asText());
+            }
+        }
 
         var parentImages = new LinkedHashSet<>(group.imageUrls());
         delivery.variants().forEach(variant -> parentImages.addAll(images(variant.product())));
@@ -416,6 +434,53 @@ public class LojaIntegradaPublicationService {
             }
         }
         store.put(session, PRODUCTS + "/" + external, root.put("ativo", true).put("removido", false), "ativar produto");
+        syncRemoteSeo(session, remoteParent, seo);
+    }
+
+    private ProductSeoService.Generated resolveAndPersistSeo(long company, Product product, Delivery delivery, JsonNode existingRemote) {
+        var group = product.group();
+        long local = group.id();
+        var current = publications.readSeo(company, local);
+        List<String> colors = delivery.variants().stream()
+                .map(item -> item.product().primaryColor())
+                .filter(c -> c != null && !c.isBlank())
+                .distinct()
+                .toList();
+        var generated = seoService.generate(new ProductSeoService.Input(
+                group.reference(),
+                group.name(),
+                group.description(),
+                group.categoryName(),
+                colors,
+                null
+        ));
+        boolean alreadyPublished = existingRemote != null;
+        if (alreadyPublished) {
+            String remoteApelido = ProductSeoService.normalizeExistingSlug(existingRemote.path("apelido").asText(""));
+            if (remoteApelido != null) {
+                publications.preservePublishedSlug(company, local, remoteApelido);
+            }
+        }
+        publications.saveMissingSeo(company, local, generated.seoTitle(), generated.seoDescription(),
+                generated.seoSlug(), !alreadyPublished);
+        String finalTitle = current.title() != null ? current.title() : generated.seoTitle();
+        String finalDescription = current.description() != null ? current.description() : generated.seoDescription();
+        String finalSlug = alreadyPublished
+                ? (ProductSeoService.normalizeExistingSlug(existingRemote.path("apelido").asText("")) != null
+                        ? ProductSeoService.normalizeExistingSlug(existingRemote.path("apelido").asText(""))
+                        : current.slug())
+                : (current.slug() != null ? current.slug() : generated.seoSlug());
+        return new ProductSeoService.Generated(finalTitle, finalDescription, finalSlug);
+    }
+
+    private void syncRemoteSeo(Session session, JsonNode remoteParent, ProductSeoService.Generated seo) {
+        if (remoteParent == null || seo == null) {
+            return;
+        }
+        Long seoId = resourceId(remoteParent.path("seo").asText(""));
+        if (seoId != null) {
+            store.syncSeo(session, seoId, seo.seoTitle(), seo.seoDescription());
+        }
     }
 
     private void publishVariant(long company, Session session, Product product, long parent, Long grade, Variation item,
