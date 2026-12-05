@@ -409,7 +409,7 @@ public class LojaIntegradaPublicationService {
                 : variant.name() == null ? product.group().name() : variant.name();
         String description = product.editedDescription() || variant.description() == null
                 ? product.group().description() : variant.description();
-        var imageIds = images(variant).stream().map(parentImageIds::get).distinct().toList();
+        var imageIds = images(variant).stream().map(parentImageIds::get).filter(Objects::nonNull).distinct().toList();
         String label = item.label();
         var payload = store.productPayload(previous)
                 .put("sku", item.sku()).put("nome", name)
