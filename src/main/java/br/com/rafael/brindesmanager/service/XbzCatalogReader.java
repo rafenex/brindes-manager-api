@@ -60,10 +60,10 @@ public class XbzCatalogReader {
             throw new InvalidCatalog(exception);
         }
         // The observed bare array carries no evidence that an omitted code is gone.
-        return new Catalog(disambiguateNames(List.copyOf(variants.values())), false);
+        return new Catalog(List.copyOf(variants.values()), false);
     }
 
-    static List<Variant> disambiguateNames(List<Variant> items) {
+    public static List<Variant> disambiguateNames(List<Variant> items) {
         var byGroup = new java.util.LinkedHashMap<String, List<Variant>>();
         for (var item : items) {
             byGroup.computeIfAbsent(item.groupReference().toLowerCase(java.util.Locale.ROOT), k -> new java.util.ArrayList<>()).add(item);

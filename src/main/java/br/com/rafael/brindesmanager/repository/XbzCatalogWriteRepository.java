@@ -87,7 +87,7 @@ public class XbzCatalogWriteRepository {
                     height = excluded.height, width = excluded.width, depth = excluded.depth,
                     weight_grams = coalesce(excluded.weight_grams, catalog_variants.weight_grams),
                     active = true, updated_at = now()
-                """, catalog.variants(), BATCH_SIZE, (statement, item) -> {
+                """, br.com.rafael.brindesmanager.service.XbzCatalogReader.disambiguateNames(catalog.variants()), BATCH_SIZE, (statement, item) -> {
             statement.setString(1, item.groupReference());
             statement.setString(2, item.commercialReference());
             statement.setString(3, item.code());
