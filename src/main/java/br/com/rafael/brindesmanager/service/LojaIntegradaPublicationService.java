@@ -147,7 +147,11 @@ public class LojaIntegradaPublicationService {
                         .filter(Objects::nonNull)
                         .map(image -> store.associationImageId(session, image))
                         .distinct().toList();
-                store.associateImages(session, parent, resourceId(child.path("variacoes").get(0).asText()), imageIds, true);
+                try {
+                    store.associateImages(session, parent, resourceId(child.path("variacoes").get(0).asText()), imageIds, true);
+                } catch (ResponseStatusException failure) {
+                    if (!isImageAssociationRejection(failure)) throw failure;
+                }
             }
             for (long obsolete : publications.obsoleteVariants(company, local, children.keySet().stream().toList())) {
                 var child = store.read(session, obsolete);
@@ -428,6 +432,7 @@ public class LojaIntegradaPublicationService {
         store.stock(session, external, variant.stockQuantity());
         store.put(session, PRODUCTS + "/" + external, payload.put("ativo", variant.active()).put("removido", false),
                 "atualizar variação");
+        boolean associationFailed = false;
         if (!imageIds.isEmpty()) {
             var options = payload.path("variacoes");
             if (!options.isArray() || options.isEmpty()) {
@@ -440,10 +445,13 @@ public class LojaIntegradaPublicationService {
                     store.associateImages(session, parent, optionId, imageIds);
                 } catch (ResponseStatusException failure) {
                     if (!isImageAssociationRejection(failure)) throw failure;
+                    associationFailed = true;
                 }
             }
         }
-        publications.completeVariant(company, local, variant.id(), fingerprint);
+        if (!associationFailed) {
+            publications.completeVariant(company, local, variant.id(), fingerprint);
+        }
     }
 
     private JsonNode resolve(long company, Session session, long product, Long variant, Long imported,

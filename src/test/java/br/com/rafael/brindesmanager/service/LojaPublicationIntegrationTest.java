@@ -636,6 +636,7 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
             assertThat(store.products.values().stream()
                     .filter(node -> "atributo_opcao".equals(node.path("tipo").asText()))
                     .count()).isEqualTo(2);
+            assertThat(store.imageAssociations).isEmpty();
         } finally {
             store.rejectImageAssociation = false;
         }
@@ -643,6 +644,7 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         assertThat(store.products.values().stream()
                 .filter(node -> "atributo_opcao".equals(node.path("tipo").asText()))
                 .count()).isEqualTo(2);
+        assertThat(store.imageAssociations).isNotEmpty();
     }
 
     private void configure(Fixture owner, String token) {
