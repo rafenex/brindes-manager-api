@@ -38,6 +38,7 @@ public class LojaIntegradaService {
     private final CurrentUserService currentUser;
     private final XbzCredentialCipher cipher;
     private final LojaIntegradaClient client;
+    private final NotificationService notifications;
 
     public Status read() {
         return read(currentUser.getCurrentCompanyId());
@@ -83,6 +84,15 @@ public class LojaIntegradaService {
                 """, outcome.name(), company, credential.encryptedToken(), credential.expiresOn());
         if (updated == 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A configuração mudou durante o teste");
+        }
+        if (outcome != LojaIntegradaClient.Outcome.CONNECTED && notifications != null) {
+            notifications.notifyIntegrationError(company, "LOJA_INTEGRADA", "TEST_" + outcome.name(),
+                    switch (outcome) {
+                        case REJECTED -> "A Loja Integrada recusou o Personal Token configurado.";
+                        case RATE_LIMITED -> "Limite de requisições da Loja Integrada atingido durante o teste.";
+                        case INVALID_RESPONSE -> "A Loja Integrada retornou uma resposta inválida no teste de conexão.";
+                        default -> "Falha de comunicação ao testar a integração com a Loja Integrada.";
+                    });
         }
         return read(company);
     }

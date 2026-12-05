@@ -50,6 +50,7 @@ public class LojaIntegradaPublicationService {
     private final CatalogQueryRepository catalog;
     private final LojaIntegradaPublicationStore store;
     private final ObjectMapper mapper;
+    private final NotificationService notifications;
 
     public Status publish(long productId) {
         return publish(currentUser.getCurrentCompanyId(), productId, false, () -> {});
@@ -70,6 +71,13 @@ public class LojaIntegradaPublicationService {
                 return finish(company, productId, "PUBLISHED", List.copyOf(warnings));
             } catch (ResponseStatusException failure) {
                 publications.finish(company, productId, "FAILED", failure.getReason());
+                int status = failure.getStatusCode().value();
+                if (notifications != null && (status == HttpStatus.BAD_GATEWAY.value()
+                        || status == HttpStatus.TOO_MANY_REQUESTS.value()
+                        || status == HttpStatus.SERVICE_UNAVAILABLE.value())) {
+                    notifications.notifyIntegrationError(company, "LOJA_INTEGRADA", "PUBLISH_" + status,
+                            failure.getReason() != null ? failure.getReason() : "Falha ao publicar produto na Loja Integrada.");
+                }
                 throw failure;
             }
         });
@@ -216,6 +224,13 @@ public class LojaIntegradaPublicationService {
                 return finish(company, productId, "WITHDRAWN", List.of());
             } catch (ResponseStatusException failure) {
                 publications.finish(company, productId, "FAILED", failure.getReason());
+                int status = failure.getStatusCode().value();
+                if (notifications != null && (status == HttpStatus.BAD_GATEWAY.value()
+                        || status == HttpStatus.TOO_MANY_REQUESTS.value()
+                        || status == HttpStatus.SERVICE_UNAVAILABLE.value())) {
+                    notifications.notifyIntegrationError(company, "LOJA_INTEGRADA", "WITHDRAW_" + status,
+                            failure.getReason() != null ? failure.getReason() : "Falha ao retirar produto da Loja Integrada.");
+                }
                 throw failure;
             }
         });
