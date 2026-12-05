@@ -125,7 +125,8 @@ public class LojaIntegradaPublicationService {
 
         var urls = new LinkedHashSet<>(group.imageUrls());
         delivery.variants().forEach(item -> urls.addAll(images(item.product())));
-        var gallery = publishImages(company, session, local, parent, urls, root);
+        var gallery = publishImages(company, session, local, parent, urls, root,
+                imageOwners(group.reference(), delivery), new ArrayList<>());
         if (delivery.simple()) {
             Long stock = delivery.variants().isEmpty() ? null : delivery.variants().getFirst().product().stockQuantity();
             store.updatePriceAndStock(session, root, group.salePrice(), stock);
@@ -355,9 +356,11 @@ public class LojaIntegradaPublicationService {
         publications.link(company, local, null, external, null);
         if (existing == null) root = store.productPayload(store.read(session, external)).setAll(root);
 
+        var warnings = new ArrayList<String>();
         var parentImages = new LinkedHashSet<>(group.imageUrls());
         delivery.variants().forEach(variant -> parentImages.addAll(images(variant.product())));
-        var gallery = publishImages(company, session, local, external, parentImages, existing);
+        var gallery = publishImages(company, session, local, external, parentImages, existing,
+                imageOwners(group.reference(), delivery), warnings);
         if (delivery.simple()) {
             store.price(session, external, product.group().salePrice());
             if (!delivery.variants().isEmpty()) {
@@ -492,8 +495,20 @@ public class LojaIntegradaPublicationService {
         }
     }
 
+    private Map<String, String> imageOwners(String groupReference, Delivery delivery) {
+        var owners = new HashMap<String, String>();
+        for (var variation : delivery.variants()) {
+            String ref = variation.product().reference() != null ? variation.product().reference() : groupReference;
+            for (String url : images(variation.product())) {
+                owners.putIfAbsent(url, ref);
+            }
+        }
+        return owners;
+    }
+
     private Map<String, JsonNode> publishImages(long company, Session session, long product, long external,
-                                            java.util.Collection<String> urls, JsonNode existing) {
+                                            java.util.Collection<String> urls, JsonNode existing,
+                                            Map<String, String> owners, List<String> warnings) {
         var gallery = new HashMap<String, JsonNode>();
         List<JsonNode> remote = null;
         int nextPosition = publications.imagePosition(company, product, external);
@@ -533,11 +548,29 @@ public class LojaIntegradaPublicationService {
                 throw conflict("Não foi possível confirmar a imagem enviada anteriormente.");
             }
             publications.image(company, product, external, url, position, null);
-            var image = store.upload(session, external, url, position);
-            publications.image(company, product, external, url, position, id(image));
-            gallery.put(url, image);
+            try {
+                var image = store.upload(session, external, url, position);
+                publications.image(company, product, external, url, position, id(image));
+                gallery.put(url, image);
+            } catch (ResponseStatusException failure) {
+                if (isImageRejection(failure)) {
+                    String ownerRef = owners.getOrDefault(url, String.valueOf(product));
+                    warnings.add("Imagem rejeitada (" + ownerRef + "): " + url);
+                    continue;
+                }
+                throw failure;
+            } catch (IllegalArgumentException failure) {
+                String ownerRef = owners.getOrDefault(url, String.valueOf(product));
+                warnings.add("Imagem inválida (" + ownerRef + "): " + url);
+            }
         }
         return gallery;
+    }
+
+    private static boolean isImageRejection(ResponseStatusException failure) {
+        return failure.getStatusCode().value() == 409
+                && failure.getReason() != null
+                && failure.getReason().contains("enviar imagem");
     }
 
     private static JsonNode existingImage(JsonNode images, String url) {
