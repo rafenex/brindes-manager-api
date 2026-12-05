@@ -1,6 +1,10 @@
 package br.com.rafael.brindesmanager;
 
 import br.com.rafael.brindesmanager.dto.response.AuthResponse;
+import br.com.rafael.brindesmanager.enums.UserRole;
+import br.com.rafael.brindesmanager.repository.AppUserRepository;
+import br.com.rafael.brindesmanager.repository.CompanyRepository;
+import br.com.rafael.brindesmanager.security.JwtService;
 import org.junit.jupiter.api.AfterEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -8,6 +12,7 @@ import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.http.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.TestPropertySource;
 
 import java.time.LocalDateTime;
@@ -24,6 +29,10 @@ public abstract class SupplierIntegrationSupport {
 
     @Autowired protected TestRestTemplate http;
     @Autowired protected JdbcTemplate jdbc;
+    @Autowired protected CompanyRepository companyRepository;
+    @Autowired protected AppUserRepository appUserRepository;
+    @Autowired protected PasswordEncoder passwordEncoder;
+    @Autowired protected JwtService jwtService;
     private final List<Long> companies = new ArrayList<>();
 
     public AuthResponse register() {
@@ -31,8 +40,9 @@ public abstract class SupplierIntegrationSupport {
     }
 
     protected AuthResponse register(String email) {
-        var owner = http.postForObject("/api/auth/register", Map.of("name", "Pessoa de teste",
-                "companyName", UUID.randomUUID().toString(), "email", email, "password", "test-password"), AuthResponse.class);
+        var owner = TestAuthSupport.seedCompanyAndUser(
+                companyRepository, appUserRepository, passwordEncoder, jwtService,
+                "Pessoa de teste", UUID.randomUUID().toString(), email, "test-password", UserRole.ADMIN);
         companies.add(company(owner));
         return owner;
     }

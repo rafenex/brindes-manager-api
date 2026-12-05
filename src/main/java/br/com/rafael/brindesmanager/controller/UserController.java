@@ -1,7 +1,9 @@
 package br.com.rafael.brindesmanager.controller;
 
 import br.com.rafael.brindesmanager.dto.request.CreateUserRequest;
+import br.com.rafael.brindesmanager.dto.request.InviteUserRequest;
 import br.com.rafael.brindesmanager.dto.request.UpdateUserRequest;
+import br.com.rafael.brindesmanager.dto.response.InvitationResponse;
 import br.com.rafael.brindesmanager.dto.response.UserResponse;
 import br.com.rafael.brindesmanager.service.UserService;
 import jakarta.validation.Valid;
@@ -21,9 +23,25 @@ public class UserController {
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
     public UserResponse create(
-            @RequestBody @Valid CreateUserRequest request
+            @RequestBody(required = false) CreateUserRequest request
     ) {
         return userService.create(request);
+    }
+
+    @GetMapping("/invitations")
+    public List<InvitationResponse> listInvitations() {
+        return userService.listCompanyInvitations();
+    }
+
+    @PostMapping("/invitations")
+    @ResponseStatus(HttpStatus.CREATED)
+    public InvitationResponse inviteUser(@RequestBody @Valid InviteUserRequest request) {
+        return userService.inviteCommonUser(request);
+    }
+
+    @PostMapping("/invitations/{id}/resend")
+    public InvitationResponse resendInvitation(@PathVariable Long id) {
+        return userService.resendCompanyInvitation(id);
     }
 
     @GetMapping("/{id}")

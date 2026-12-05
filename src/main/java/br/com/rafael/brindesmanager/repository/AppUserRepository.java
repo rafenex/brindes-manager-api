@@ -19,6 +19,9 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
     boolean existsByEmailIgnoreCaseAndIdNot(String email, Long id);
 
     @EntityGraph(attributePaths = "company")
+    Optional<AppUser> findByEmailIgnoreCase(String email);
+
+    @EntityGraph(attributePaths = "company")
     Optional<AppUser> findByEmailIgnoreCaseAndActiveTrue(String email);
 
     @EntityGraph(attributePaths = "company")
@@ -27,6 +30,8 @@ public interface AppUserRepository extends JpaRepository<AppUser, Long> {
     List<AppUser> findAllByCompanyIdAndDeletedAtIsNullOrderByNameAsc(Long companyId);
 
     Optional<AppUser> findByIdAndCompanyIdAndDeletedAtIsNull(Long id, Long companyId);
+
+    long countByCompanyIdAndDeletedAtIsNull(Long companyId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""

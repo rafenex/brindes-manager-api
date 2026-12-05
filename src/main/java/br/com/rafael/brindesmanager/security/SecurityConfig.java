@@ -45,23 +45,25 @@ public class SecurityConfig {
                         .requestMatchers(
                                 "/api/auth/register",
                                 "/api/auth/login",
+                                "/api/auth/invitations/**",
                                 "/actuator/**",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
                                 "/swagger-ui.html"
                         ).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/integrations/gmail/oauth/callback").permitAll()
-                        .requestMatchers("/api/integrations/gmail", "/api/integrations/gmail/**").hasRole("ADMIN")
+                        .requestMatchers("/api/system-admin", "/api/system-admin/**").hasRole("SUPER_ADMIN")
+                        .requestMatchers("/api/integrations/gmail", "/api/integrations/gmail/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers("/api/users/**", "/api/integrations/xbz", "/api/integrations/xbz/**", "/api/integrations/loja-integrada",
-                                "/api/integrations/loja-integrada/**").hasRole("ADMIN")
-                        .requestMatchers("/api/catalog/batch/**", "/api/catalog/*/pricing", "/api/catalog/*/loja-integrada/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.POST, "/api/products", "/api/products/editor", "/api/products/seo/suggest").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.PUT, "/api/products/*", "/api/products/editor/*").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.PATCH, "/api/products/*/category").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.DELETE, "/api/products/*").hasRole("ADMIN")
-                        .requestMatchers("/api/suppliers/*/xbz", "/api/suppliers/*/xbz/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.PUT, "/api/company/me/**").hasRole("ADMIN")
-                        .requestMatchers(HttpMethod.DELETE, "/api/company/me/**").hasRole("ADMIN")
+                                "/api/integrations/loja-integrada/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers("/api/catalog/batch/**", "/api/catalog/*/pricing", "/api/catalog/*/loja-integrada/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/products", "/api/products/editor", "/api/products/seo/suggest").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/products/*", "/api/products/editor/*").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/api/products/*/category").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/products/*").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers("/api/suppliers/*/xbz", "/api/suppliers/*/xbz/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/company/me/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/company/me/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .anyRequest().authenticated()
                 )
                 .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
@@ -69,7 +71,7 @@ public class SecurityConfig {
                         request -> request.getRequestURI().substring(request.getContextPath().length())
                                 .matches("/api/users/[^/]+|/api/suppliers/[^/]+/xbz/catalog/sync"
                                         + "|/api/xbz/catalog|/api/catalog|/api/integrations/loja-integrada(?:/test)?"
-                                        + "|/api/notifications(?:/.*)?"))
+                                        + "|/api/notifications(?:/.*)?|/api/system-admin(?:/.*)?"))
                         .defaultAuthenticationEntryPointFor(new Http403ForbiddenEntryPoint(), request -> true))
                 .authenticationProvider(authenticationProvider())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

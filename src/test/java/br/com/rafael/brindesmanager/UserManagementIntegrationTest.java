@@ -29,6 +29,10 @@ class UserManagementIntegrationTest {
 
     @Autowired TestRestTemplate http;
     @Autowired JdbcTemplate jdbc;
+    @Autowired br.com.rafael.brindesmanager.repository.CompanyRepository companyRepository;
+    @Autowired br.com.rafael.brindesmanager.repository.AppUserRepository appUserRepository;
+    @Autowired org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+    @Autowired br.com.rafael.brindesmanager.security.JwtService jwtService;
 
     private final List<Long> companies = new ArrayList<>();
 
@@ -156,29 +160,31 @@ class UserManagementIntegrationTest {
 
         assertThat(login(normalSigma).getBody().userId()).isEqualTo(winner);
         assertThat(login(finalSigma).getBody().userId()).isEqualTo(winner);
-        assertThat(http.exchange(USERS, HttpMethod.POST, request(firstAdmin.token(),
-                Map.of("name", "Duplicado", "email", alternate, "password", PASSWORD)), String.class).getStatusCode())
+        assertThat(http.exchange(USERS + "/invitations", HttpMethod.POST, request(firstAdmin.token(),
+                Map.of("email", alternate)), String.class).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
         assertThat(http.postForEntity("/api/auth/register",
                 Map.of("name", "Duplicado", "companyName", "Duplicada", "email", alternate, "password", PASSWORD),
-                String.class).getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                String.class).getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
     }
 
     private AuthResponse register() {
-        var result = http.postForEntity("/api/auth/register",
-                Map.of("name", "Admin de teste", "companyName", "Empresa " + UUID.randomUUID(),
-                        "email", email(), "password", PASSWORD), AuthResponse.class);
-        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        AuthResponse admin = result.getBody();
+        AuthResponse admin = TestAuthSupport.seedCompanyAndUser(
+                companyRepository, appUserRepository, passwordEncoder, jwtService,
+                "Admin de teste", "Empresa " + UUID.randomUUID(), email(), PASSWORD,
+                br.com.rafael.brindesmanager.enums.UserRole.ADMIN);
         companies.add(jdbc.queryForObject("select company_id from app_users where id = ?", Long.class, admin.userId()));
         return admin;
     }
 
     private UserResponse create(AuthResponse admin) {
-        var result = http.exchange(USERS, HttpMethod.POST, request(admin.token(),
-                Map.of("name", "Conta de teste", "email", email(), "password", PASSWORD)), UserResponse.class);
-        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        return result.getBody();
+        Long companyId = jdbc.queryForObject("select company_id from app_users where id = ?", Long.class, admin.userId());
+        var company = companyRepository.findById(companyId).orElseThrow();
+        AuthResponse created = TestAuthSupport.seedUserInCompany(
+                appUserRepository, passwordEncoder, jwtService,
+                company, "Conta de teste", email(), PASSWORD,
+                br.com.rafael.brindesmanager.enums.UserRole.USER);
+        return TestAuthSupport.toUserResponse(created);
     }
 
     private ResponseEntity<AuthResponse> login(String email) {

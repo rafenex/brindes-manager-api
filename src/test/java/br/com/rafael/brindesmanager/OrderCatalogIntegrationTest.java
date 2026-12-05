@@ -23,6 +23,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OrderCatalogIntegrationTest {
     @Autowired TestRestTemplate http;
     @Autowired JdbcTemplate jdbc;
+    @Autowired br.com.rafael.brindesmanager.repository.CompanyRepository companyRepository;
+    @Autowired br.com.rafael.brindesmanager.repository.AppUserRepository appUserRepository;
+    @Autowired org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+    @Autowired br.com.rafael.brindesmanager.security.JwtService jwtService;
     private final List<Long> companies = new ArrayList<>();
 
     @AfterEach
@@ -222,8 +226,10 @@ class OrderCatalogIntegrationTest {
 
     private Fixture fixture() {
         String key = UUID.randomUUID().toString();
-        AuthResponse auth = http.postForObject("/api/auth/register", Map.of("name", "Teste", "companyName", key,
-                "email", key + "@example.test", "password", "test-password"), AuthResponse.class);
+        AuthResponse auth = TestAuthSupport.seedCompanyAndUser(
+                companyRepository, appUserRepository, passwordEncoder, jwtService,
+                "Teste", key, key + "@example.test", "test-password",
+                br.com.rafael.brindesmanager.enums.UserRole.ADMIN);
         Long company = jdbc.queryForObject("select company_id from app_users where id = ?", Long.class, auth.userId());
         companies.add(company);
         var customer = call(auth.token(), HttpMethod.POST, "/api/customers",

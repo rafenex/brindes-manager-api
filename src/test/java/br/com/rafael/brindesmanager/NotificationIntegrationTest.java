@@ -126,16 +126,9 @@ class NotificationIntegrationTest extends SupplierIntegrationSupport {
 
     private AuthResponse createRegularUserInSameCompany(AuthResponse admin) {
         String email = "user-" + UUID.randomUUID() + "@example.test";
-        var created = call(admin, HttpMethod.POST, "/api/users", Map.of(
-                "name", "Vendedor Teste",
-                "email", email,
-                "password", "test-password",
-                "role", "USER"
-        ), JsonNode.class);
-        assertThat(created.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        return http.postForObject("/api/auth/login", Map.of(
-                "email", email,
-                "password", "test-password"
-        ), AuthResponse.class);
+        var company = companyRepository.findById(company(admin)).orElseThrow();
+        return TestAuthSupport.seedUserInCompany(
+                appUserRepository, passwordEncoder, jwtService,
+                company, "Vendedor Teste", email, "test-password", br.com.rafael.brindesmanager.enums.UserRole.USER);
     }
 }

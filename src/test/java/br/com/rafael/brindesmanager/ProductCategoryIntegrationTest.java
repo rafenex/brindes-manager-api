@@ -25,6 +25,10 @@ import static org.assertj.core.api.Assertions.assertThat;
 class ProductCategoryIntegrationTest {
     @Autowired TestRestTemplate http;
     @Autowired JdbcTemplate jdbc;
+    @Autowired br.com.rafael.brindesmanager.repository.CompanyRepository companyRepository;
+    @Autowired br.com.rafael.brindesmanager.repository.AppUserRepository appUserRepository;
+    @Autowired org.springframework.security.crypto.password.PasswordEncoder passwordEncoder;
+    @Autowired br.com.rafael.brindesmanager.security.JwtService jwtService;
     private final List<Long> companies = new ArrayList<>();
 
     @AfterEach
@@ -132,9 +136,10 @@ class ProductCategoryIntegrationTest {
 
     private AuthResponse register() {
         String key = UUID.randomUUID().toString();
-        AuthResponse owner = http.postForObject("/api/auth/register", Map.of(
-                "name", "Admin de teste", "companyName", "Empresa " + key,
-                "email", key + "@example.test", "password", "test-password"), AuthResponse.class);
+        AuthResponse owner = TestAuthSupport.seedCompanyAndUser(
+                companyRepository, appUserRepository, passwordEncoder, jwtService,
+                "Admin de teste", "Empresa " + key, key + "@example.test", "test-password",
+                br.com.rafael.brindesmanager.enums.UserRole.ADMIN);
         companies.add(jdbc.queryForObject("select company_id from app_users where id = ?", Long.class, owner.userId()));
         jdbc.update("insert into suppliers (company_id, name, integration_type, created_at) values (?, 'Teste', 'MANUAL', now())", companies.getLast());
         return owner;
