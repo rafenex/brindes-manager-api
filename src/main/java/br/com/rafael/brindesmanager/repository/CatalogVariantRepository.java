@@ -25,8 +25,7 @@ public interface CatalogVariantRepository extends JpaRepository<CatalogVariant, 
     @Query(value = """
             select case when cv.simple or cv.edited then coalesce(cv.display_reference, cp.display_reference, p.reference)
                         else v.reference end as reference,
-                   case when cv.simple or v.external_code is null then coalesce(cp.display_name, p.name, v.name, p.reference)
-                        else coalesce(v.name, cp.display_name, p.name, p.reference) end as name
+                   coalesce(cp.display_name, p.name, v.name, p.reference) as name
             from catalog_company_variants cv join catalog_variants v on v.id = cv.variant_id
             join catalog_products p on p.id = v.product_id
             join catalog_company_products cp on cp.product_id = p.id and cp.company_id = cv.company_id
