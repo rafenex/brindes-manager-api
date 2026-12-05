@@ -60,7 +60,73 @@ public class XbzCatalogReader {
             throw new InvalidCatalog(exception);
         }
         // The observed bare array carries no evidence that an omitted code is gone.
-        return new Catalog(List.copyOf(variants.values()), false);
+        return new Catalog(disambiguateNames(List.copyOf(variants.values())), false);
+    }
+
+    static List<Variant> disambiguateNames(List<Variant> items) {
+        var byGroup = new java.util.LinkedHashMap<String, List<Variant>>();
+        for (var item : items) {
+            byGroup.computeIfAbsent(item.groupReference().toLowerCase(java.util.Locale.ROOT), k -> new java.util.ArrayList<>()).add(item);
+        }
+        var result = new java.util.ArrayList<Variant>(items.size());
+        for (var group : byGroup.values()) {
+            if (group.size() <= 1) {
+                result.addAll(group);
+                continue;
+            }
+            var nameCounts = new java.util.HashMap<String, Integer>();
+            for (var v : group) {
+                String key = v.name() == null ? "" : v.name().strip().toLowerCase(java.util.Locale.ROOT);
+                nameCounts.merge(key, 1, Integer::sum);
+            }
+            var withColors = new java.util.ArrayList<Variant>(group.size());
+            var colorNameCounts = new java.util.HashMap<String, Integer>();
+            for (var v : group) {
+                String base = v.name() == null ? "" : v.name().strip();
+                String candidate = base;
+                if (nameCounts.getOrDefault(base.toLowerCase(java.util.Locale.ROOT), 0) > 1) {
+                    String color = colorSuffix(v.primaryColor(), v.secondaryColor());
+                    if (color != null) {
+                        candidate = base.isEmpty() ? color : base + " - " + color;
+                    }
+                }
+                colorNameCounts.merge(candidate.toLowerCase(java.util.Locale.ROOT), 1, Integer::sum);
+                withColors.add(withName(v, candidate.isEmpty() ? null : candidate));
+            }
+            var seen = new java.util.HashSet<String>();
+            for (var v : withColors) {
+                String candidate = v.name() == null ? "" : v.name();
+                if (colorNameCounts.getOrDefault(candidate.toLowerCase(java.util.Locale.ROOT), 0) > 1
+                        || !seen.add(candidate.toLowerCase(java.util.Locale.ROOT))) {
+                    String suffix = referenceSuffix(v.commercialReference(), v.code());
+                    candidate = candidate.isEmpty() ? suffix : candidate + " (" + suffix + ")";
+                    seen.add(candidate.toLowerCase(java.util.Locale.ROOT));
+                }
+                result.add(withName(v, candidate.isEmpty() ? null : candidate));
+            }
+        }
+        return result;
+    }
+
+    private static String colorSuffix(String primary, String secondary) {
+        String p = primary == null ? "" : primary.strip();
+        String s = secondary == null ? "" : secondary.strip();
+        if (!p.isEmpty() && !s.isEmpty() && !p.equalsIgnoreCase(s)) return p + " / " + s;
+        if (!p.isEmpty()) return p;
+        if (!s.isEmpty()) return s;
+        return null;
+    }
+
+    private static String referenceSuffix(String commercialReference, String code) {
+        String ref = commercialReference != null && !commercialReference.isBlank() ? commercialReference.strip() : code;
+        int dash = ref.indexOf('-');
+        return dash >= 0 && dash + 1 < ref.length() ? ref.substring(dash + 1) : ref;
+    }
+
+    private static Variant withName(Variant v, String name) {
+        return new Variant(v.code(), v.groupReference(), v.commercialReference(), name, v.description(),
+                v.primaryColor(), v.secondaryColor(), v.category(), v.imageUrl(),
+                v.height(), v.width(), v.depth(), v.weightGrams(), v.price(), v.stock());
     }
 
     private static Variant parse(JsonNode node) throws InvalidCatalog {
