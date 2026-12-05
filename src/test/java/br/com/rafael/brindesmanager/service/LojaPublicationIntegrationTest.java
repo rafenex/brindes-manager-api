@@ -622,6 +622,29 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
                 .count()).isEqualTo(2);
     }
 
+    @Test
+    void skipsRejectedImageAndGradeAssociationAndCompletesAllVariations() {
+        var owner = fixture();
+        configure(owner, "test-token-grade-assoc");
+        long id = grouped(owner, "00708-R", "00708-RA", "00708-RB");
+        jdbc.update("update catalog_variants set image_url = 'https://cdn.example.test/invalid.jpg' where reference = '00708-RA'");
+        jdbc.update("update catalog_variants set image_url = 'https://cdn.example.test/valid.jpg' where reference = '00708-RB'");
+        store.rejectedImageUrls.add("https://cdn.example.test/invalid.jpg");
+        store.rejectImageAssociation = true;
+        try {
+            assertThat(publish(owner, id).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(store.products.values().stream()
+                    .filter(node -> "atributo_opcao".equals(node.path("tipo").asText()))
+                    .count()).isEqualTo(2);
+        } finally {
+            store.rejectImageAssociation = false;
+        }
+        assertThat(publish(owner, id).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(store.products.values().stream()
+                .filter(node -> "atributo_opcao".equals(node.path("tipo").asText()))
+                .count()).isEqualTo(2);
+    }
+
     private void configure(Fixture owner, String token) {
         settingsCompanies.add(owner.company());
         assertThat(call(owner.token(), HttpMethod.PUT, SETTINGS, Map.of("token", token)).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -690,6 +713,7 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         private volatile CountDownLatch continueCategoryRead;
         private boolean rateLimited;
         volatile int failReadsWithStatus;
+        volatile boolean rejectImageAssociation;
         final java.util.Set<String> rejectedImageUrls = java.util.concurrent.ConcurrentHashMap.newKeySet();
         private int limitSeconds;
 
@@ -810,6 +834,9 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
                                         && candidate.path("produto").asText().equals("/api/v1/produto/" + parentId)));
                 assertThat(grades.values().stream().flatMap(grade -> grade.path("variacoes").valueStream()))
                         .anyMatch(option -> option.path("id").asLong() == Long.parseLong(segments[5]));
+                if (rejectImageAssociation) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "A Loja Integrada rejeitou a operação de associar imagens à opção de grade.");
+                }
                 imageAssociations.put(path, payload.deepCopy());
                 associationWrites++;
                 lost("association");
