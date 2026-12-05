@@ -610,8 +610,8 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         var owner = fixture();
         configure(owner, "test-token-invalid-image");
         long id = grouped(owner, "00708", "00708-A", "00708-B");
-        jdbc.update("update catalog_variants set image_url = 'https://cdn.example.test/invalid.jpg' where reference = '00708-A'");
-        jdbc.update("update catalog_variants set image_url = 'https://cdn.example.test/valid.jpg' where reference = '00708-B'");
+        variantImage(owner, id, "00708-A", "https://cdn.example.test/invalid.jpg");
+        variantImage(owner, id, "00708-B", IMAGE);
         store.rejectedImageUrls.add("https://cdn.example.test/invalid.jpg");
 
         var response = publish(owner, id);
@@ -627,12 +627,15 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
         var owner = fixture();
         configure(owner, "test-token-grade-assoc");
         long id = grouped(owner, "00708-R", "00708-RA", "00708-RB");
-        jdbc.update("update catalog_variants set image_url = 'https://cdn.example.test/invalid.jpg' where reference = '00708-RA'");
-        jdbc.update("update catalog_variants set image_url = 'https://cdn.example.test/valid.jpg' where reference = '00708-RB'");
+        variantImage(owner, id, "00708-RA", "https://cdn.example.test/invalid.jpg");
+        variantImage(owner, id, "00708-RB", "https://cdn.example.test/valid.jpg");
         store.rejectedImageUrls.add("https://cdn.example.test/invalid.jpg");
         store.rejectImageAssociation = true;
         try {
-            assertThat(publish(owner, id).getStatusCode()).isEqualTo(HttpStatus.OK);
+            var response = publish(owner, id);
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(response.getBody().path("warnings").get(0).asText()).contains("00708-RA", "invalid.jpg");
+            assertThat(response.getBody().path("warnings").get(1).asText()).contains("associar", "00708-RB");
             assertThat(store.products.values().stream()
                     .filter(node -> "atributo_opcao".equals(node.path("tipo").asText()))
                     .count()).isEqualTo(2);
@@ -645,6 +648,40 @@ class LojaPublicationIntegrationTest extends CatalogIntegrationSupport {
                 .filter(node -> "atributo_opcao".equals(node.path("tipo").asText()))
                 .count()).isEqualTo(2);
         assertThat(store.imageAssociations).isNotEmpty();
+    }
+
+    @Test
+    void exposesImageWarningsForSuccessfulBatchPublicationAndUpdate() {
+        var owner = fixture();
+        configure(owner, "test-token-batch-image-warning");
+        long product = grouped(owner, "WARN", "WARN-A", "WARN-B");
+        variantImage(owner, product, "WARN-B", "https://cdn.example.test/invalid.jpg");
+        store.rejectedImageUrls.add("https://cdn.example.test/invalid.jpg");
+        store.rejectImageAssociation = true;
+        try {
+            for (var operation : List.of(LojaBatchService.Operation.PUBLISH, LojaBatchService.Operation.UPDATE)) {
+                var job = batches.start(owner.company(), List.of(product), null, operation);
+                batches.processNext();
+                var response = call(owner.token(), HttpMethod.GET, "/api/catalog/batch/jobs/" + job.id(), null).getBody();
+                assertThat(response.path("published").asInt()).isEqualTo(1);
+                assertThat(response.path("failed").asInt()).isZero();
+                assertThat(response.path("issues").size()).isZero();
+                var warning = response.path("warnings").get(0);
+                assertThat(warning.path("reference").asText()).isEqualTo("WARN");
+                assertThat(warning.path("reason").asText()).contains("invalid.jpg", "associar", "WARN-A");
+            }
+        } finally {
+            store.rejectImageAssociation = false;
+        }
+    }
+
+    private void variantImage(Fixture owner, long product, String reference, String url) {
+        int updated = jdbc.update("""
+                update catalog_company_variants cv set image_urls = jsonb_build_array(cast(? as text))
+                from catalog_variants v
+                where cv.variant_id = v.id and cv.company_id = ? and v.product_id = ? and cv.display_reference = ?
+                """, url, owner.company(), product, reference);
+        assertThat(updated).isEqualTo(1);
     }
 
     private void configure(Fixture owner, String token) {

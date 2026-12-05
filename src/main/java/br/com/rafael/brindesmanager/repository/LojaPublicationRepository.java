@@ -21,7 +21,11 @@ public class LojaPublicationRepository {
     public record Product(CatalogQueryRepository.Group group, Long importedId, boolean editedDescription) {}
     public record Link(Long externalId, String pendingSku) {}
     public record ImageLink(Long externalId, int position) {}
-    public record Status(String state, String error, boolean canWithdraw) {}
+    public record Status(String state, String error, boolean canWithdraw, List<String> warnings) {
+        public Status(String state, String error, boolean canWithdraw) {
+            this(state, error, canWithdraw, List.of());
+        }
+    }
 
     private final JdbcTemplate jdbc;
 

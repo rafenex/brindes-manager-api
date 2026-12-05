@@ -44,8 +44,11 @@ public class LojaBatchService {
     public record History(long id, String state, OffsetDateTime createdAt, Operation operation) {}
     public record Issue(long productId, String reference, String reason) {}
     public record Progress(long id, String state, int total, int pending, int published,
-                           int skipped, int failed, int canceled, List<Issue> issues, Operation operation) {}
+                           int skipped, int failed, int canceled, List<Issue> issues, Operation operation, List<Issue> warnings) {}
     private record Item(long productId, String reference, String reason, boolean published, boolean unpriced, BigDecimal price, boolean unconfirmedStock) {}
+    private record BatchCounts(String state, int total, int pending, int published, int skipped, int failed,
+                               int canceled, Operation operation) {}
+    private record BatchMessage(Issue issue, boolean warning) {}
     private record Claim(long job, long company, long product, UUID token, Operation operation) {}
 
     public List<Long> selection(long company, String query, String source, Boolean priced, Long supplier, Long category) {
@@ -172,21 +175,28 @@ public class LojaBatchService {
     }
 
     public Progress progress(long company, long job) {
-        var issues = jdbc.query("""
-                select i.product_id,i.reference,i.reason from loja_batch_items i join loja_batch_jobs j on j.id=i.job_id
-                where j.company_id=? and j.id=? and i.reason is not null
-                  and i.state in ('FAILED','SKIPPED','PENDING') order by i.product_id
-                """, (row, n) -> new Issue(row.getLong(1), row.getString(2), row.getString(3)), company, job);
-        return jdbc.query("""
+        var counts = jdbc.query("""
                 select j.state,count(i.product_id),
                        count(*) filter (where i.state in ('PENDING','RUNNING')),
                        count(*) filter (where i.state='PUBLISHED'), count(*) filter (where i.state='SKIPPED'),
                        count(*) filter (where i.state='FAILED'), count(*) filter (where i.state='CANCELED'), j.operation
                 from loja_batch_jobs j left join loja_batch_items i on i.job_id=j.id
                 where j.company_id=? and j.id=? group by j.id
-                """, (row, n) -> new Progress(job, row.getString(1), row.getInt(2), row.getInt(3),
-                row.getInt(4), row.getInt(5), row.getInt(6), row.getInt(7), issues, Operation.valueOf(row.getString(8))),
+                """, (row, n) -> new BatchCounts(row.getString(1), row.getInt(2), row.getInt(3),
+                row.getInt(4), row.getInt(5), row.getInt(6), row.getInt(7), Operation.valueOf(row.getString(8))),
                 company, job).stream().findFirst().orElseThrow(() -> new NotFoundException("Lote não encontrado."));
+
+        // Read messages after the counters so the final poll includes the last completed item's warnings.
+        var messages = jdbc.query("""
+                select i.product_id,i.reference,i.reason,i.state='PUBLISHED'
+                from loja_batch_items i join loja_batch_jobs j on j.id=i.job_id
+                where j.company_id=? and j.id=? and i.reason is not null
+                  and i.state in ('FAILED','SKIPPED','PENDING','PUBLISHED') order by i.product_id
+                """, (row, n) -> new BatchMessage(new Issue(row.getLong(1), row.getString(2), row.getString(3)),
+                row.getBoolean(4)), company, job).stream().collect(Collectors.partitioningBy(
+                BatchMessage::warning, Collectors.mapping(BatchMessage::issue, Collectors.toList())));
+        return new Progress(job, counts.state(), counts.total(), counts.pending(), counts.published(), counts.skipped(),
+                counts.failed(), counts.canceled(), messages.get(false), counts.operation(), messages.get(true));
     }
 
     @Transactional
@@ -269,7 +279,7 @@ public class LojaBatchService {
                         ? publication.update(claim.company(), claim.product(), () -> renew(claim))
                         : publication.withdraw(claim.company(), claim.product(), () -> renew(claim));
                 complete(claim, result == null ? "SKIPPED" : "PUBLISHED",
-                        result == null ? "Produto não publicado." : null, 0);
+                        result == null ? "Produto não publicado." : warningReason(result), 0);
                 return;
             }
             if (publication.isPublished(claim.company(), claim.product())) {
@@ -283,7 +293,7 @@ public class LojaBatchService {
             }
             var result = publication.publish(claim.company(), claim.product(), true, () -> renew(claim));
             complete(claim, result == null ? "SKIPPED" : "PUBLISHED",
-                    result == null ? "Produto já publicado." : null, 0);
+                    result == null ? "Produto já publicado." : warningReason(result), 0);
         } catch (LojaRequestGate.Limited limited) {
             complete(claim, "PENDING", limited.getReason(), limited.seconds());
         } catch (ResponseStatusException failure) {
@@ -296,6 +306,10 @@ public class LojaBatchService {
         } catch (RuntimeException failure) {
             complete(claim, "FAILED", "Não foi possível concluir a operação.", 0);
         }
+    }
+
+    private String warningReason(LojaPublicationRepository.Status result) {
+        return result.warnings().isEmpty() ? null : String.join("\n", result.warnings());
     }
 
     private void renew(Claim claim) {
