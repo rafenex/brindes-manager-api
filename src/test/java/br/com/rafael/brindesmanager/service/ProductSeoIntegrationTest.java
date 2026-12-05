@@ -178,6 +178,35 @@ class ProductSeoIntegrationTest extends CatalogIntegrationSupport {
         assertThat(multiRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         assertThat(multiRes.getBody().path("seoTitle").asText()).endsWith(" - MOCH-01");
         assertThat(multiRes.getBody().path("seoSlug").asText()).endsWith("-moch-01");
+
+        // 9. Opening an existing product with no saved SEO auto-fills suggestions on GET without clicking generate
+        long multiProductId = multiRes.getBody().path("id").asLong();
+        jdbc.update("""
+                update catalog_company_products
+                set seo_title = null, seo_description = null, seo_slug = null,
+                    seo_title_custom = false, seo_description_custom = false, seo_slug_custom = false
+                where company_id = ? and product_id = ?
+                """, companyA, multiProductId);
+
+        var autoFilledRead = call(adminA, HttpMethod.GET, "/api/products/editor/" + multiProductId, null, JsonNode.class);
+        assertThat(autoFilledRead.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(autoFilledRead.getBody().path("seoTitle").asText()).endsWith(" - MOCH-01");
+        assertThat(autoFilledRead.getBody().path("seoDescription").asText()).containsIgnoringCase("Solicite seu orçamento");
+        assertThat(autoFilledRead.getBody().path("seoSlug").asText()).endsWith("-moch-01");
+        assertThat(autoFilledRead.getBody().path("seoTitleCustom").asBoolean()).isFalse();
+        assertThat(autoFilledRead.getBody().path("seoSlugLocked").asBoolean()).isFalse();
+
+        // 10. Opening a pre-034 published product with null seo_slug auto-fills title/description but does NOT fabricate a slug
+        jdbc.update("""
+                insert into loja_publications (company_id, product_id, external_id, status, published_at)
+                values (?, ?, 776655, 'PUBLISHED', now())
+                """, companyA, multiProductId);
+        var publishedNullSlugRead = call(adminA, HttpMethod.GET, "/api/products/editor/" + multiProductId, null, JsonNode.class);
+        assertThat(publishedNullSlugRead.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(publishedNullSlugRead.getBody().path("seoTitle").asText()).endsWith(" - MOCH-01");
+        assertThat(publishedNullSlugRead.getBody().path("seoDescription").asText()).containsIgnoringCase("Solicite seu orçamento");
+        assertThat(publishedNullSlugRead.getBody().path("seoSlug").isNull()).isTrue();
+        assertThat(publishedNullSlugRead.getBody().path("seoSlugLocked").asBoolean()).isTrue();
     }
 
     @Test

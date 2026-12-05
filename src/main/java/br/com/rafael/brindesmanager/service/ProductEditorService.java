@@ -375,11 +375,46 @@ public class ProductEditorService {
                 : decodeUrls(product.imageUrls(), null);
         BigDecimal origin = options.stream().map(Option::variant).map(Variant::sourcePrice)
                 .filter(java.util.Objects::nonNull).max(BigDecimal::compareTo).orElse(null);
+        String seoTitle = product.seoTitle();
+        String seoDescription = product.seoDescription();
+        String seoSlug = product.seoSlug();
+        boolean needsSuggestion = seoTitle == null || seoDescription == null || (!product.seoSlugLocked() && seoSlug == null);
+        if (needsSuggestion) {
+            List<String> colors = options.stream()
+                    .map(option -> clean(option.variant().color()))
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .toList();
+            List<String> sizes = options.stream()
+                    .map(option -> clean(option.variant().size()))
+                    .filter(Objects::nonNull)
+                    .distinct()
+                    .limit(4)
+                    .toList();
+            String characteristics = sizes.isEmpty() ? null : "Tamanhos: " + String.join(", ", sizes);
+            var suggested = seoService.generate(new ProductSeoService.Input(
+                    product.reference(),
+                    product.name(),
+                    product.description(),
+                    categoryName(company, product.categoryId()),
+                    colors,
+                    characteristics
+            ));
+            if (seoTitle == null) {
+                seoTitle = suggested.seoTitle();
+            }
+            if (seoDescription == null) {
+                seoDescription = suggested.seoDescription();
+            }
+            if (!product.seoSlugLocked() && seoSlug == null) {
+                seoSlug = suggested.seoSlug();
+            }
+        }
         return new Product(id, product.source(), product.reference(), product.name(), product.description(),
                 product.categoryId(), product.supplierId(), product.salePrice(), origin, CatalogPricingService.calculateMarkup(origin, product.salePrice()),
                 images, simple == null ? null : simple.variant(),
                 simple == null ? options.stream().map(Option::variant).toList() : List.of(), revision(product, options),
-                product.seoTitle(), product.seoDescription(), product.seoSlug(),
+                seoTitle, seoDescription, seoSlug,
                 product.seoTitleCustom(), product.seoDescriptionCustom(), product.seoSlugCustom(),
                 product.seoSlugLocked());
     }
