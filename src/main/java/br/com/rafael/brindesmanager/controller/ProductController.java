@@ -7,6 +7,7 @@ import br.com.rafael.brindesmanager.dto.response.ProductResponse;
 import br.com.rafael.brindesmanager.exception.ApiErrorResponse;
 import br.com.rafael.brindesmanager.service.ProductService;
 import br.com.rafael.brindesmanager.service.ProductEditorService;
+import br.com.rafael.brindesmanager.service.ProductSeoService;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -41,6 +42,11 @@ public class ProductController {
     public ProductEditorService.Product updateFull(@PathVariable long id,
                                                     @Valid @RequestBody ProductEditorService.Request request) {
         return editor.update(id, request);
+    }
+
+    @PostMapping("/seo/suggest")
+    public ProductSeoService.Generated suggestSeo(@Valid @RequestBody ProductEditorService.SeoSuggestRequest request) {
+        return editor.suggestSeo(request);
     }
 
     @ExceptionHandler(ResponseStatusException.class)

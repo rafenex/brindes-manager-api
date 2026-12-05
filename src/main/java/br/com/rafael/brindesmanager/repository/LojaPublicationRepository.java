@@ -19,6 +19,8 @@ import java.util.function.Function;
 @RequiredArgsConstructor
 public class LojaPublicationRepository {
     public record Product(CatalogQueryRepository.Group group, Long importedId, boolean editedDescription) {}
+    public record SeoData(String title, String description, String slug,
+                          boolean titleCustom, boolean descriptionCustom, boolean slugCustom) {}
     public record Link(Long externalId, String pendingSku) {}
     public record ImageLink(Long externalId, int position) {}
     public record Status(String state, String error, boolean canWithdraw, List<String> warnings) {
@@ -218,6 +220,45 @@ public class LojaPublicationRepository {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
                 select exists(select 1 from loja_publications where company_id = ? and product_id = ? and published_at is not null)
                 """, Boolean.class, company, product));
+    }
+
+    public SeoData readSeo(long company, long product) {
+        return jdbc.query("""
+                select seo_title, seo_description, seo_slug,
+                       seo_title_custom, seo_description_custom, seo_slug_custom
+                from catalog_company_products
+                where company_id = ? and product_id = ?
+                """, (row, index) -> new SeoData(
+                row.getString("seo_title"),
+                row.getString("seo_description"),
+                row.getString("seo_slug"),
+                row.getBoolean("seo_title_custom"),
+                row.getBoolean("seo_description_custom"),
+                row.getBoolean("seo_slug_custom")
+        ), company, product).stream().findFirst().orElse(new SeoData(null, null, null, false, false, false));
+    }
+
+    public void saveMissingSeo(long company, long product, String title, String description, String slug, boolean allowSlugUpdate) {
+        jdbc.update("""
+                update catalog_company_products
+                set seo_title = coalesce(seo_title, ?),
+                    seo_description = coalesce(seo_description, ?),
+                    seo_slug = case when ? then coalesce(seo_slug, ?) else seo_slug end,
+                    updated_at = now()
+                where company_id = ? and product_id = ?
+                  and (seo_title is null or seo_description is null or (? and seo_slug is null))
+                """, title, description, allowSlugUpdate, slug, company, product, allowSlugUpdate);
+    }
+
+    public void preservePublishedSlug(long company, long product, String remoteSlug) {
+        if (remoteSlug == null || remoteSlug.isBlank()) {
+            return;
+        }
+        jdbc.update("""
+                update catalog_company_products
+                set seo_slug = ?, updated_at = now()
+                where company_id = ? and product_id = ? and seo_slug is distinct from ?
+                """, remoteSlug, company, product, remoteSlug);
     }
 
     public Map<Long, Status> statuses(long company, List<Long> ids) {
