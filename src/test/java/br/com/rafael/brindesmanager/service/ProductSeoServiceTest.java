@@ -14,30 +14,71 @@ class ProductSeoServiceTest {
     private final ProductSeoService service = new ProductSeoService();
 
     @Test
-    void generatesCommercialSeoWithMainReferenceAtEndOfTitleAndSlug() {
+    void normalizesAllCapsNameAndMatchesExpectedCommercialTitleAndDescription() {
+        var result = service.generate(new Input(
+                "12638",
+                "CANETA PLÁSTICA TOUCH",
+                "",
+                "Canetas",
+                List.of(),
+                null
+        ));
+
+        assertThat(result.seoTitle())
+                .isEqualTo("Caneta Plástica Touch Personalizada - 12638");
+        assertThat(result.seoDescription())
+                .isEqualTo("Caneta plástica touch personalizada com a logo da sua empresa. Ideal para brindes corporativos e eventos. Solicite seu orçamento!");
+        assertThat(result.seoSlug())
+                .isEqualTo("caneta-plastica-touch-12638");
+    }
+
+    @Test
+    void preservesTechnicalAcronymsAndUnitsAndLowercasesColorsInMetaDescription() {
         var result = service.generate(new Input(
                 "04123",
-                "Caneca Térmica Inox 450ml",
-                "<p>Caneca com parede dupla a vácuo e tampa vedante.</p>",
-                "Canecas e Copos",
-                List.of("Preto", "Prata"),
+                "CARREGADOR PORTÁTIL 10000MAH USB LED NFC",
+                "<p>Carregador portátil com saída USB-C e luz LED indicadora.</p>",
+                "Tecnologia",
+                List.of("PRETO", "Azul Marinho", "VERMELHO"),
                 null
         ));
 
         assertThat(result.seoTitle())
                 .hasSizeLessThanOrEqualTo(70)
-                .contains("Personalizada")
+                .contains("10000mAh")
+                .contains("USB")
+                .contains("LED")
+                .contains("NFC")
                 .endsWith(" - 04123");
-
-        assertThat(result.seoSlug())
-                .matches("^[a-z0-9]+(?:-[a-z0-9]+)*$")
-                .endsWith("-04123");
 
         assertThat(result.seoDescription())
                 .hasSizeLessThanOrEqualTo(160)
                 .doesNotContain("<p>")
-                .containsIgnoringCase("personalizada")
-                .containsIgnoringCase("brindes corporativos")
+                .contains("10000mAh USB LED NFC")
+                .contains("Disponível em preto, azul marinho e vermelho.")
+                .contains("Solicite seu orçamento!");
+    }
+
+    @Test
+    void avoidsDuplicateWordsAndUnverifiedCommercialClaims() {
+        var result = service.generate(new Input(
+                "09911",
+                "CANECA CANECA TÉRMICA INOX 450ML PERSONALIZADA",
+                "Frete grátis para todo o Brasil. Parede dupla a vácuo.",
+                "Canecas",
+                List.of(),
+                null
+        ));
+
+        assertThat(result.seoTitle())
+                .doesNotContainIgnoringCase("Caneca Caneca")
+                .doesNotContainIgnoringCase("Personalizada Personalizada")
+                .contains("450ml")
+                .endsWith(" - 09911");
+
+        assertThat(result.seoDescription())
+                .hasSizeLessThanOrEqualTo(160)
+                .doesNotContainIgnoringCase("frete grátis")
                 .containsIgnoringCase("Solicite seu orçamento");
     }
 
@@ -45,10 +86,10 @@ class ProductSeoServiceTest {
     void preservesMainReferenceInTitleAndSlugEvenWhenNameIsVeryLong() {
         var result = service.generate(new Input(
                 "XBZ-99881",
-                "Mochila Executiva Impermeável para Notebook até 17 Polegadas com Entrada USB e Compartimento Térmico Premium",
+                "MOCHILA EXECUTIVA IMPERMEÁVEL PARA NOTEBOOK ATÉ 17 POLEGADAS COM ENTRADA USB E COMPARTIMENTO TÉRMICO PREMIUM",
                 "Mochila reforçada para eventos corporativos e feiras de negócios.",
                 "Mochilas",
-                List.of("Preto", "Azul Marinho", "Cinza", "Verde"),
+                List.of("PRETO", "AZUL MARINHO", "CINZA", "VERDE"),
                 null
         ));
 
