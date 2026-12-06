@@ -85,7 +85,7 @@ public class OrderPdfService {
         }
         addInfoRow(orderInfo, "Vendedor", order.getUser().getName());
         addInfoRow(orderInfo, "Data", order.getCreatedAt().format(DATE_TIME_FORMATTER));
-        addInfoRow(orderInfo, "Código", order.getCode());
+        addInfoRow(orderInfo, "Pedido", order.getCode());
         addInfoRow(orderInfo, "Status", order.getStatus().getDescription());
 
         PdfPTable header = new PdfPTable(2);

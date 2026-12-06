@@ -60,6 +60,7 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
         var other = fixture();
         cleanup.add(owner.company());
         cleanup.add(other.company());
+        long otherVariant = createProduct(other, "OTHER-001", "Squeeze", new BigDecimal("8.00"), "Squeezes").path("id").asLong();
         long variant = createProduct(owner, "01234A-AZC", "Caneca", new BigDecimal("5.00"), "Canecas").path("id").asLong();
         long product = jdbc.queryForObject("select product_id from catalog_variants where id=?", Long.class, variant);
         jdbc.update("insert into loja_publications(company_id,product_id,external_id,status) values (?,?,91,'PUBLISHED')",
@@ -152,20 +153,40 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
         assertThat(call(owner.token(), HttpMethod.PUT, LEGACY_IMPORTS + "/" + quoteId, quoteDetail.path("draft")).getStatusCode())
                 .isEqualTo(HttpStatus.FORBIDDEN);
 
-        // Create editable order from quote (1:1)
+        // Create editable order from quote (1:1) -> starts company sequence at 000001
         var createdOrderRes = call(owner.user(), HttpMethod.POST, QUOTES_API + "/" + quoteId + "/create-order", null, JsonNode.class);
         assertThat(createdOrderRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         long orderId = createdOrderRes.getBody().path("id").asLong();
+        assertThat(createdOrderRes.getBody().path("code").asText()).isEqualTo("000001");
         assertThat(createdOrderRes.getBody().path("unread").asBoolean()).isFalse();
 
         // Duplicate create-order is rejected with 409 Conflict
         assertThat(call(owner.user(), HttpMethod.POST, QUOTES_API + "/" + quoteId + "/create-order", null, JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
 
-        // Quote is now read and linked to generated order
+        // Quote is now read and linked to generated order with sequential code 000001
         var quoteAfterOrder = call(owner.token(), HttpMethod.GET, QUOTES_API + "/" + quoteId, null).getBody();
         assertThat(quoteAfterOrder.path("unread").asBoolean()).isFalse();
         assertThat(quoteAfterOrder.path("orderId").asLong()).isEqualTo(orderId);
+        assertThat(quoteAfterOrder.path("orderCode").asText()).isEqualTo("000001");
+
+        // Manual order in the same company shares the exact same sequence -> 000002
+        var manualOrder = call(owner.token(), HttpMethod.POST, "/api/orders", Map.of(
+                "customerId", owner.customer(),
+                "notes", "Pedido manual",
+                "items", List.of(Map.of("productId", variant, "quantity", 2, "unitPrice", new BigDecimal("10.00"), "customDescription", "Manual"))
+        ));
+        assertThat(manualOrder.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(manualOrder.getBody().path("code").asText()).isEqualTo("000002");
+
+        // Another company has its own independent sequence starting at 000001
+        var otherOrder = call(other.token(), HttpMethod.POST, "/api/orders", Map.of(
+                "customerId", other.customer(),
+                "notes", "Pedido outra empresa",
+                "items", List.of(Map.of("productId", otherVariant, "quantity", 1, "unitPrice", new BigDecimal("8.00"), "customDescription", "Outro"))
+        ));
+        assertThat(otherOrder.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(otherOrder.getBody().path("code").asText()).isEqualTo("000001");
 
         // Editing the generated order NEVER modifies the original quote
         String originalDraftSnapshot = quoteDetail.path("draft").toString();
@@ -178,18 +199,26 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
         var quoteAfterEdit = call(owner.token(), HttpMethod.GET, QUOTES_API + "/" + quoteId, null).getBody();
         assertThat(quoteAfterEdit.path("draft").toString()).isEqualTo(originalDraftSnapshot);
 
-        // PDF generation on order still works
+        // PDF generation on order includes sequential number 000001
         var pdf = call(owner.user(), HttpMethod.GET, "/api/orders/" + orderId + "/pdf", null, byte[].class);
         assertThat(pdf.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var pdfReader = new com.lowagie.text.pdf.PdfReader(pdf.getBody());
+        try {
+            String pdfText = new com.lowagie.text.pdf.parser.PdfTextExtractor(pdfReader).getTextFromPage(1);
+            assertThat(pdfText).contains("000001");
+        } finally {
+            pdfReader.close();
+        }
 
-        // Deleting generated order preserves original quote and re-enables create-order
+        // Deleting generated order preserves original quote, re-enables create-order, and NEVER reuses 000001 -> gets 000003
         assertThat(call(owner.token(), HttpMethod.DELETE, "/api/orders/" + orderId, null).getStatusCode())
                 .isEqualTo(HttpStatus.NO_CONTENT);
         var quoteAfterDelete = call(owner.token(), HttpMethod.GET, QUOTES_API + "/" + quoteId, null).getBody();
         assertThat(quoteAfterDelete.path("orderId").isNull()).isTrue();
         assertThat(quoteAfterDelete.path("draft").toString()).isEqualTo(originalDraftSnapshot);
-        assertThat(call(owner.user(), HttpMethod.POST, QUOTES_API + "/" + quoteId + "/create-order", null, JsonNode.class).getStatusCode())
-                .isEqualTo(HttpStatus.CREATED);
+        var recreatedOrder = call(owner.user(), HttpMethod.POST, QUOTES_API + "/" + quoteId + "/create-order", null, JsonNode.class);
+        assertThat(recreatedOrder.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(recreatedOrder.getBody().path("code").asText()).isEqualTo("000003");
     }
 
     private JsonNode message(String body, String html) {
