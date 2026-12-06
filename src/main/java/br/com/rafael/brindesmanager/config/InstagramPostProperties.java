@@ -30,7 +30,7 @@ public class InstagramPostProperties {
     @Setter
     public static class Gemini {
         private String apiKey = "";
-        private String model = "gemini-2.5-flash";
+        private String model = "gemini-3.5-flash-lite";
         private String baseUrl = "https://generativelanguage.googleapis.com/v1beta";
         private int timeoutSeconds = 30;
     }
