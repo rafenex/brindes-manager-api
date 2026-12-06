@@ -4,6 +4,7 @@ import br.com.rafael.brindesmanager.dto.request.UpdateCompanyRequest;
 import br.com.rafael.brindesmanager.dto.response.CompanyResponse;
 import br.com.rafael.brindesmanager.service.CompanyService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -29,36 +30,29 @@ public class CompanyController {
         return companyService.update(request);
     }
 
-    @GetMapping("/logo")
-    public ResponseEntity<byte[]> getLogo() {
-        byte[] logo = companyService.getLogo();
-        String contentType = companyService.getLogoContentType();
-
-        MediaType mediaType = contentType != null
-                ? MediaType.parseMediaType(contentType)
-                : MediaType.APPLICATION_OCTET_STREAM;
-
-        return ResponseEntity.ok()
-                .contentType(mediaType)
-                .body(logo);
+    @PutMapping(
+            value = "/logo",
+            consumes = MediaType.APPLICATION_JSON_VALUE
+    )
+    public CompanyResponse updateLogoUrl(@RequestBody @Valid UpdateLogoUrlRequest request) {
+        return companyService.updateLogoUrl(request.logoUrl());
     }
 
     @PutMapping(
             value = "/logo",
             consumes = MediaType.MULTIPART_FORM_DATA_VALUE
     )
-    public ResponseEntity<Void> updateLogo(
+    public CompanyResponse updateLogo(
             @RequestParam("file") MultipartFile file
     ) {
-        companyService.updateLogo(file);
-
-        return ResponseEntity.noContent().build();
+        return companyService.updateLogo(file);
     }
 
     @DeleteMapping("/logo")
     public ResponseEntity<Void> deleteLogo() {
         companyService.deleteLogo();
-
         return ResponseEntity.noContent().build();
     }
+
+    public record UpdateLogoUrlRequest(@NotBlank(message = "A URL do logo é obrigatória") String logoUrl) {}
 }

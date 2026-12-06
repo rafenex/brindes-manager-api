@@ -1,0 +1,277 @@
+package br.com.rafael.brindesmanager.service;
+
+import br.com.rafael.brindesmanager.dto.response.StorageUsageResponse;
+import br.com.rafael.brindesmanager.dto.response.StoredImageResponse;
+import br.com.rafael.brindesmanager.entity.StoredImage;
+import br.com.rafael.brindesmanager.exception.BusinessException;
+import br.com.rafael.brindesmanager.exception.NotFoundException;
+import br.com.rafael.brindesmanager.repository.StoredImageRepository;
+import br.com.rafael.brindesmanager.service.ImageProcessor.ProcessedImage;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.io.IOException;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
+import java.util.Collection;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+
+/**
+ * Serviço centralizado e reutilizável de armazenamento público de imagens no Cloudflare R2.
+ * Projetado para reuso por produtos, variações, logo de empresa e futuros módulos (ex.: agente do WhatsApp).
+ */
+@Service
+public class ImageStorageService {
+
+    private static final Logger log = LoggerFactory.getLogger(ImageStorageService.class);
+    public static final long DEFAULT_GLOBAL_LIMIT_BYTES = 5L * 1024L * 1024L * 1024L; // 5 GB
+
+    private final StoredImageRepository storedImageRepository;
+    private final ObjectStorageClient objectStorageClient;
+    private final ImageProcessor imageProcessor;
+    private final JdbcTemplate jdbc;
+    private final PlatformTransactionManager transactionManager;
+    private final long globalLimitBytes;
+
+    public ImageStorageService(
+            StoredImageRepository storedImageRepository,
+            ObjectStorageClient objectStorageClient,
+            ImageProcessor imageProcessor,
+            JdbcTemplate jdbc,
+            PlatformTransactionManager transactionManager,
+            @Value("${app.r2.global-limit-bytes:5368709120}") long globalLimitBytes) {
+        this.storedImageRepository = storedImageRepository;
+        this.objectStorageClient = objectStorageClient;
+        this.imageProcessor = imageProcessor;
+        this.jdbc = jdbc;
+        this.transactionManager = transactionManager;
+        this.globalLimitBytes = globalLimitBytes > 0 ? globalLimitBytes : DEFAULT_GLOBAL_LIMIT_BYTES;
+    }
+
+    @Transactional
+    public StoredImageResponse upload(long companyId, MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException("O arquivo de imagem é obrigatório.");
+        }
+        if (file.getSize() > ImageProcessor.MAX_UPLOAD_BYTES) {
+            throw new ResponseStatusException(
+                    HttpStatus.PAYLOAD_TOO_LARGE,
+                    "A imagem excede o limite máximo de 10 MB."
+            );
+        }
+        try {
+            return uploadBytes(companyId, file.getBytes(), file.getOriginalFilename());
+        } catch (IOException ex) {
+            throw new BusinessException("Não foi possível ler o arquivo enviado.");
+        }
+    }
+
+    @Transactional
+    public StoredImageResponse uploadBytes(long companyId, byte[] rawBytes, String originalFilename) {
+        ProcessedImage processed = imageProcessor.validateAndOptimize(rawBytes);
+
+        // Serializa a verificação do limite global de 5 GB entre uploads concorrentes
+        jdbc.query("select pg_advisory_xact_lock(?)", rs -> {}, 37001);
+        long currentGlobalBytes = storedImageRepository.sumActiveBytesGlobal();
+        if (currentGlobalBytes + processed.bytes().length > globalLimitBytes) {
+            throw new ResponseStatusException(
+                    HttpStatus.INSUFFICIENT_STORAGE,
+                    "Limite preventivo global de armazenamento (5 GB) atingido. Remova imagens não utilizadas antes de enviar novas."
+            );
+        }
+
+        String objectKey = buildUniqueObjectKey(companyId, processed.extension());
+        String publicUrl = objectStorageClient.putPublicObject(objectKey, processed.bytes(), processed.contentType());
+
+        try {
+            StoredImage saved = storedImageRepository.save(StoredImage.builder()
+                    .companyId(companyId)
+                    .objectKey(objectKey)
+                    .publicUrl(publicUrl)
+                    .contentType(processed.contentType())
+                    .originalFilename(sanitizeFilename(originalFilename))
+                    .sizeBytes((long) processed.bytes().length)
+                    .width(processed.width())
+                    .height(processed.height())
+                    .build());
+
+            return toResponse(saved);
+        } catch (RuntimeException ex) {
+            // Rollback compensatório no R2 se falhar ao salvar metadados no banco
+            try {
+                objectStorageClient.deleteObject(objectKey);
+            } catch (Exception cleanupEx) {
+                log.warn("Failed to rollback R2 object '{}' after DB failure: {}", objectKey, cleanupEx.getMessage());
+            }
+            throw ex;
+        }
+    }
+
+    @Transactional(readOnly = true)
+    public StorageUsageResponse getUsage(long companyId) {
+        long globalUsed = storedImageRepository.sumActiveBytesGlobal();
+        long companyUsed = storedImageRepository.sumActiveBytesByCompany(companyId);
+        long companyCount = storedImageRepository.countByCompanyIdAndDeletedAtIsNull(companyId);
+        return new StorageUsageResponse(globalUsed, globalLimitBytes, companyUsed, companyCount);
+    }
+
+    @Transactional
+    public void deleteById(long companyId, long imageId) {
+        StoredImage image = storedImageRepository.findByIdAndCompanyIdAndDeletedAtIsNull(imageId, companyId)
+                .orElseThrow(() -> new NotFoundException("Imagem não encontrada."));
+
+        if (isUrlReferencedAnywhere(image.getPublicUrl())) {
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "Esta imagem ainda está vinculada a um registro ativo ou publicação na Loja Integrada e não pode ser excluída."
+            );
+        }
+
+        objectStorageClient.deleteObject(image.getObjectKey());
+        image.setDeletedAt(OffsetDateTime.now());
+        storedImageRepository.save(image);
+    }
+
+    /**
+     * Agenda a verificação e limpeza segura de URLs removidas SOMENTE APÓS o commit da transação atual no banco.
+     * Nunca exclui URLs externas (como XBZ) e nunca exclui arquivos ainda referenciados em produtos,
+     * variações, empresas ou publicações da Loja Integrada.
+     */
+    public void scheduleCleanupAfterCommit(long companyId, Collection<String> candidateUrls) {
+        if (candidateUrls == null || candidateUrls.isEmpty()) {
+            return;
+        }
+        Set<String> normalized = new LinkedHashSet<>();
+        for (String url : candidateUrls) {
+            if (url != null && !url.isBlank()) {
+                normalized.add(url.trim());
+            }
+        }
+        if (normalized.isEmpty()) {
+            return;
+        }
+
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cleanupUnusedManagedUrls(companyId, normalized);
+                }
+            });
+        } else {
+            cleanupUnusedManagedUrls(companyId, normalized);
+        }
+    }
+
+    void cleanupUnusedManagedUrls(long companyId, Collection<String> candidateUrls) {
+        if (candidateUrls == null || candidateUrls.isEmpty()) {
+            return;
+        }
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        tx.executeWithoutResult(status -> {
+            // Apenas imagens gerenciadas desta empresa em stored_images (nunca URLs externas como XBZ)
+            List<StoredImage> managedImages = storedImageRepository
+                    .findAllByCompanyIdAndPublicUrlInAndDeletedAtIsNull(companyId, candidateUrls);
+
+            for (StoredImage image : managedImages) {
+                if (isUrlReferencedAnywhere(image.getPublicUrl())) {
+                    continue;
+                }
+                try {
+                    objectStorageClient.deleteObject(image.getObjectKey());
+                    image.setDeletedAt(OffsetDateTime.now());
+                    storedImageRepository.save(image);
+                } catch (Exception ex) {
+                    log.warn("Could not delete unreferenced R2 object '{}' after commit: {}",
+                            image.getObjectKey(), ex.getMessage());
+                }
+            }
+        });
+    }
+
+    public boolean isUrlReferencedAnywhere(String publicUrl) {
+        if (publicUrl == null || publicUrl.isBlank()) {
+            return false;
+        }
+        Boolean referenced = jdbc.queryForObject("""
+                select (
+                    exists(
+                        select 1 from catalog_company_products cp
+                        join catalog_products p on p.id = cp.product_id
+                        where p.active
+                          and cp.image_urls is not null
+                          and exists (select 1 from jsonb_array_elements_text(cp.image_urls) u where u = ?)
+                    )
+                    or exists(
+                        select 1 from catalog_company_variants cv
+                        join catalog_variants v on v.id = cv.variant_id
+                        join catalog_products p on p.id = v.product_id
+                        where p.active
+                          and v.active
+                          and not cv.hidden
+                          and cv.image_urls is not null
+                          and exists (select 1 from jsonb_array_elements_text(cv.image_urls) u where u = ?)
+                    )
+                    or exists(
+                        select 1 from catalog_variants v
+                        join catalog_products p on p.id = v.product_id
+                        where p.active
+                          and v.active
+                          and v.image_url = ?
+                    )
+                    or exists(
+                        select 1 from companies c
+                        where c.active
+                          and c.logo_url = ?
+                    )
+                    or exists(
+                        select 1 from loja_publication_images lpi
+                        where lpi.url = ?
+                    )
+                )
+                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
+        return Boolean.TRUE.equals(referenced);
+    }
+
+    private String buildUniqueObjectKey(long companyId, String extension) {
+        LocalDate today = LocalDate.now();
+        return String.format("companies/%d/%04d/%02d/%s.%s",
+                companyId, today.getYear(), today.getMonthValue(), UUID.randomUUID(), extension);
+    }
+
+    private String sanitizeFilename(String filename) {
+        if (filename == null || filename.isBlank()) {
+            return null;
+        }
+        String cleaned = filename.replaceAll("[^A-Za-z0-9._-]", "_");
+        return cleaned.length() > 255 ? cleaned.substring(0, 255) : cleaned;
+    }
+
+    private StoredImageResponse toResponse(StoredImage image) {
+        return new StoredImageResponse(
+                image.getId(),
+                image.getPublicUrl(),
+                image.getContentType(),
+                image.getSizeBytes(),
+                image.getWidth(),
+                image.getHeight(),
+                image.getCreatedAt()
+        );
+    }
+}
