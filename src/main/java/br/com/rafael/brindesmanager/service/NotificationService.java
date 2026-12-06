@@ -130,6 +130,26 @@ public class NotificationService {
         return new NotificationMarkAllReadResponse(marked, unreadCount);
     }
 
+    public void notifyNewQuoteReceived(long companyId, long quoteId, String customerName) {
+        String customerPart = (customerName == null || customerName.isBlank()) ? "" : " de " + customerName.strip();
+        Map<String, Object> metadata = new LinkedHashMap<>();
+        metadata.put("quoteId", quoteId);
+        metadata.put("quoteStatus", "RECEIVED");
+        emitSafely(new NewNotification(
+                companyId,
+                NotificationCategory.NEW_QUOTE,
+                NotificationSeverity.INFO,
+                "Novo orçamento recebido",
+                "Novo orçamento recebido da Loja Integrada" + customerPart + ".",
+                "STORE_QUOTE",
+                quoteId,
+                "/quotes",
+                false,
+                "quote:" + quoteId,
+                metadata
+        ), null);
+    }
+
     public void notifyNewQuoteOrder(long companyId, long quoteId, long orderId, String customerName) {
         String customerPart = (customerName == null || customerName.isBlank()) ? "" : " de " + customerName.strip();
         Map<String, Object> metadata = new LinkedHashMap<>();
@@ -141,10 +161,10 @@ public class NotificationService {
                 NotificationCategory.NEW_QUOTE,
                 NotificationSeverity.INFO,
                 "Novo orçamento recebido",
-                "Orçamento da Loja Integrada" + customerPart + " importado como Pedido #" + orderId + ".",
-                "ORDER",
-                orderId,
-                "/orders",
+                "Orçamento da Loja Integrada" + customerPart + " vinculado ao Pedido #" + orderId + ".",
+                "STORE_QUOTE",
+                quoteId,
+                "/quotes",
                 false,
                 "quote:" + quoteId,
                 metadata
@@ -153,7 +173,7 @@ public class NotificationService {
 
     public void notifyNewQuotePending(long companyId, long quoteId, String customerName, String reason) {
         String customerPart = (customerName == null || customerName.isBlank()) ? "" : " (" + customerName.strip() + ")";
-        String detail = (reason == null || reason.isBlank()) ? "Revise os dados em Pedidos → Importações pendentes." : reason.strip();
+        String detail = (reason == null || reason.isBlank()) ? "Consulte os dados na página de Orçamentos." : reason.strip();
         Map<String, Object> metadata = new LinkedHashMap<>();
         metadata.put("quoteId", quoteId);
         metadata.put("quoteStatus", "PENDING");
@@ -161,11 +181,11 @@ public class NotificationService {
                 companyId,
                 NotificationCategory.NEW_QUOTE,
                 NotificationSeverity.WARNING,
-                "Novo orçamento pendente de revisão",
-                "Solicitação da Loja Integrada" + customerPart + " aguarda revisão: " + detail,
+                "Novo orçamento recebido",
+                "Solicitação da Loja Integrada" + customerPart + ": " + detail,
                 "STORE_QUOTE",
                 quoteId,
-                "/orders",
+                "/quotes",
                 false,
                 "quote:" + quoteId,
                 metadata

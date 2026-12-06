@@ -2,6 +2,8 @@ package br.com.rafael.brindesmanager.service;
 
 import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest;
 import br.com.rafael.brindesmanager.dto.request.CustomerRequest;
+import br.com.rafael.brindesmanager.dto.response.CustomerOrderResponse;
+import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.service.GmailQuoteParser.Draft;
 import br.com.rafael.brindesmanager.service.GmailQuoteParser.Line;
@@ -9,18 +11,14 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.validation.Validator;
-import br.com.rafael.brindesmanager.repository.AppUserRepository;
-import org.springframework.boot.context.event.ApplicationReadyEvent;
-import org.springframework.context.event.EventListener;
-import org.springframework.transaction.support.TransactionTemplate;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.PlatformTransactionManager;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.math.BigDecimal;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -36,8 +34,6 @@ public class StoreQuoteService {
     private final ObjectMapper mapper;
     private final Validator validator;
     private final CustomerOrderService orders;
-    private final AppUserRepository users;
-    private final PlatformTransactionManager transactionManager;
     private final NotificationService notifications;
 
     public record Summary(long id, String subject, OffsetDateTime receivedAt, String status, Long orderId, String pendingReason) {}
@@ -45,16 +41,54 @@ public class StoreQuoteService {
                         Long orderId, String original, Draft draft, Long matchedCustomerId, String pendingReason) {
         @Override public String toString() { return "Store quote #" + id; }
     }
-    private record Candidate(long id, String parent, String reference, boolean simple) {}
+    public record QuoteSummary(
+            long id,
+            String subject,
+            String sender,
+            String customerName,
+            String customerEmail,
+            String customerPhone,
+            BigDecimal total,
+            int itemsCount,
+            OffsetDateTime receivedAt,
+            boolean unread,
+            String status,
+            Long orderId,
+            String orderCode,
+            String pendingReason
+    ) {}
+    public record QuoteDetail(
+            long id,
+            String subject,
+            String sender,
+            OffsetDateTime receivedAt,
+            boolean unread,
+            String status,
+            Long orderId,
+            String orderCode,
+            String original,
+            Draft draft,
+            String pendingReason
+    ) {}
+    public record QuoteCounts(long unreadCount, long totalCount) {}
 
-    boolean exists(long company, String mailbox, String id) {
+    private record Candidate(long id, String parent, String reference, boolean simple) {}
+    private record CustomerMatch(long id, boolean active, String document) {}
+
+    public boolean exists(long company, String mailbox, String id) {
         return Boolean.TRUE.equals(jdbc.queryForObject("""
-                select exists(select 1 from store_quotes where company_id=? and mailbox=? and message_id=?)
-                """, Boolean.class, company, mailbox, id));
+                select exists(
+                    select 1 from store_quotes where company_id=? and mailbox=? and message_id=?
+                    union all
+                    select 1 from gmail_ignored_messages where company_id=? and mailbox=? and message_id=?
+                )
+                """, Boolean.class, company, mailbox, id, company, mailbox, id));
     }
 
-    boolean importMessage(long company, String mailbox, String expectedSender, String id, JsonNode message) {
+    public boolean importMessage(long company, String mailbox, String expectedSender, String id, JsonNode message) {
         if (message == null || !message.has("payload")) throw new GmailClient.Failure(false);
+        if (exists(company, mailbox, id)) return false;
+
         String subject = GmailQuoteParser.header(message, "Subject");
         String sender = GmailQuoteParser.header(message, "From");
         int start = sender.lastIndexOf('<');
@@ -75,10 +109,245 @@ public class StoreQuoteService {
                 draft.message(), draft.total(), linked);
         long timestamp = message.path("internalDate").asLong(0);
         var received = timestamp > 0 ? Instant.ofEpochMilli(timestamp).atOffset(ZoneOffset.UTC) : OffsetDateTime.now();
-        return jdbc.update("""
-                insert into store_quotes(company_id,mailbox,message_id,subject,sender,received_at,original,draft)
-                values (?,?,?,?,?,?,?,?::jsonb) on conflict (company_id,mailbox,message_id) do nothing
-                """, company, mailbox, id, subject, sender, received, content.html().isBlank() ? content.original() : content.html(), mapper.valueToTree(resolved).toString()) == 1;
+
+        List<Long> insertedIds = jdbc.query("""
+                insert into store_quotes(company_id,mailbox,message_id,subject,sender,received_at,original,draft,unread)
+                values (?,?,?,?,?,?,?,?::jsonb,true)
+                on conflict (company_id,mailbox,message_id) do nothing
+                returning id
+                """, (rs, rowNum) -> rs.getLong(1),
+                company, mailbox, id, subject, sender, received,
+                content.html().isBlank() ? content.original() : content.html(),
+                mapper.valueToTree(resolved).toString());
+
+        if (insertedIds.isEmpty()) {
+            return false;
+        }
+        long quoteId = insertedIds.getFirst();
+        if (notifications != null) {
+            notifications.notifyNewQuoteReceived(company, quoteId, resolved.name());
+        }
+        return true;
+    }
+
+    /**
+     * Orçamentos recebidos permanecem imutáveis em store_quotes e não são mais convertidos
+     * automaticamente em pedidos; o usuário aciona explicitamente Criar pedido.
+     */
+    void reconcile(long company) {
+        // Intencionalmente sem conversão automática após separação de Orçamentos e Pedidos (036).
+    }
+
+    public List<QuoteSummary> listQuotes(long company, boolean unreadOnly, int page) {
+        return jdbc.query("""
+                select q.id, q.subject, q.sender, q.received_at, q.unread, q.status, q.order_id,
+                       o.code as order_code, q.pending_reason, q.draft
+                from store_quotes q
+                left join customer_orders o on o.id = q.order_id and o.company_id = q.company_id and o.active
+                where q.company_id = ?
+                  and (? = false or q.unread = true)
+                order by q.received_at desc, q.id desc
+                limit 50 offset ?
+                """, (rs, n) -> toQuoteSummary(rs), company, unreadOnly, 50L * Math.max(0, page));
+    }
+
+    public QuoteCounts unreadCount(long company) {
+        return jdbc.queryForObject("""
+                select
+                    coalesce(sum(case when unread then 1 else 0 end), 0) as unread_count,
+                    count(*) as total_count
+                from store_quotes
+                where company_id = ?
+                """, (rs, n) -> new QuoteCounts(rs.getLong("unread_count"), rs.getLong("total_count")), company);
+    }
+
+    public QuoteDetail getQuoteDetail(long company, long id) {
+        return jdbc.query("""
+                select q.id, q.subject, q.sender, q.received_at, q.unread, q.status, q.order_id,
+                       o.code as order_code, q.original, q.draft, q.pending_reason
+                from store_quotes q
+                left join customer_orders o on o.id = q.order_id and o.company_id = q.company_id and o.active
+                where q.company_id = ? and q.id = ?
+                """, (rs, n) -> toQuoteDetail(rs), company, id)
+                .stream()
+                .findFirst()
+                .orElseThrow(() -> new NotFoundException("Orçamento não encontrado."));
+    }
+
+    @Transactional
+    public void setUnread(long company, long id, boolean unread) {
+        int updated = jdbc.update("""
+                update store_quotes set unread = ? where company_id = ? and id = ?
+                """, unread, company, id);
+        if (updated == 0) {
+            throw new NotFoundException("Orçamento não encontrado.");
+        }
+    }
+
+    @Transactional
+    public CustomerOrderResponse createOrderFromQuote(long company, long id, AppUser actor) {
+        // Serializa criação de pedido e matching de cliente para esta empresa
+        jdbc.query("select pg_advisory_xact_lock(?,?)", rs -> {}, 29002, Long.hashCode(company));
+
+        Quote quote = get(company, id, true);
+        if (quote.orderId() != null) {
+            throw conflict("Este orçamento já possui um pedido gerado.");
+        }
+
+        Draft draft = resolvedDraftInMemory(quote, company);
+        if (draft.items().isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "O orçamento não possui itens válidos para gerar pedido.");
+        }
+
+        var missingVariant = draft.items().stream()
+                .filter(item -> item.variantId() == null)
+                .findFirst();
+        if (missingVariant.isPresent()) {
+            String label = prefer(missingVariant.get().sku(), prefer(missingVariant.get().name(), "sem identificação"));
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "O item '" + label + "' do orçamento não foi encontrado no catálogo da empresa.");
+        }
+
+        var invalidQty = draft.items().stream()
+                .filter(item -> item.quantity() == null || item.quantity() < 1)
+                .findFirst();
+        if (invalidQty.isPresent()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Há itens com quantidade inválida no orçamento.");
+        }
+
+        var matches = customerMatches(company, draft);
+        String document = digits(draft.document());
+        Long customerId = null;
+        if (matches.size() == 1 && matches.getFirst().active()
+                && (document.isBlank() || matches.getFirst().document().isBlank()
+                || document.equals(matches.getFirst().document()))) {
+            customerId = matches.getFirst().id();
+        } else if (matches.size() > 1) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Os dados do cliente correspondem a mais de um cadastro existente.");
+        }
+
+        String fallbackName = prefer(draft.name(), prefer(draft.email(), prefer(quote.sender(), "Cliente do Orçamento #" + id)));
+        CustomerRequest customerDraft = customerId == null
+                ? new CustomerRequest(
+                truncate(fallbackName, 120),
+                truncate(fallbackName, 150),
+                draft.postalCode(),
+                null, null, null, null, null, null,
+                draft.document(),
+                draft.email(),
+                draft.phone())
+                : null;
+
+        var items = draft.items().stream().map(item -> {
+            BigDecimal unitPrice = (item.unitPrice() != null && item.unitPrice().signum() >= 0)
+                    ? item.unitPrice() : null;
+            return new CreateCustomerOrderRequest.Item(
+                    item.variantId(), null, item.quantity(), unitPrice, item.variation());
+        }).toList();
+
+        var request = new CreateCustomerOrderRequest(customerId, customerDraft, null, items, List.of(), List.of());
+        if (!validator.validate(request).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Os dados obrigatórios do cliente ou dos itens do orçamento estão incompletos.");
+        }
+
+        CustomerOrderResponse order = orders.createFromQuote(request, actor, id);
+        jdbc.update("""
+                update store_quotes
+                set status = 'CONVERTED', order_id = ?, unread = false, pending_reason = null
+                where company_id = ? and id = ?
+                """, order.id(), company, id);
+
+        return order;
+    }
+
+    public List<Summary> list(long company, int page) {
+        return jdbc.query("""
+                select id,subject,received_at,status,order_id,pending_reason from store_quotes
+                where company_id=?
+                order by received_at desc,id desc limit 50 offset ?
+                """, (r, n) -> new Summary(r.getLong("id"), r.getString("subject"),
+                r.getObject("received_at", OffsetDateTime.class),
+                r.getString("status"), r.getObject("order_id", Long.class), r.getString("pending_reason")),
+                company, 50L * Math.max(0, page));
+    }
+
+    public Quote read(long company, long id) {
+        return get(company, id, false);
+    }
+
+    public Quote edit(long company, long id, Draft draft) {
+        throw new ResponseStatusException(
+                HttpStatus.FORBIDDEN,
+                "Orçamentos recebidos são somente leitura e não podem ser editados."
+        );
+    }
+
+    public String orderOriginal(long company, long order) {
+        return jdbc.query("""
+                select original from store_quotes where company_id=? and order_id=?
+                """, (r, n) -> GmailQuoteParser.displayOriginal(r.getString(1)), company, order)
+                .stream().findFirst().orElseThrow(() -> new NotFoundException("Mensagem original não encontrada."));
+    }
+
+    private QuoteSummary toQuoteSummary(ResultSet rs) throws SQLException {
+        Draft draft = parseDraft(rs.getString("draft"));
+        int itemsCount = draft.items() == null ? 0 : draft.items().size();
+        return new QuoteSummary(
+                rs.getLong("id"),
+                rs.getString("subject"),
+                rs.getString("sender"),
+                draft.name(),
+                draft.email(),
+                draft.phone(),
+                draft.total(),
+                itemsCount,
+                rs.getObject("received_at", OffsetDateTime.class),
+                rs.getBoolean("unread"),
+                rs.getString("status"),
+                rs.getObject("order_id", Long.class),
+                rs.getString("order_code"),
+                rs.getString("pending_reason")
+        );
+    }
+
+    private QuoteDetail toQuoteDetail(ResultSet rs) throws SQLException {
+        Draft draft = parseDraft(rs.getString("draft"));
+        return new QuoteDetail(
+                rs.getLong("id"),
+                rs.getString("subject"),
+                rs.getString("sender"),
+                rs.getObject("received_at", OffsetDateTime.class),
+                rs.getBoolean("unread"),
+                rs.getString("status"),
+                rs.getObject("order_id", Long.class),
+                rs.getString("order_code"),
+                GmailQuoteParser.displayOriginal(rs.getString("original")),
+                draft,
+                rs.getString("pending_reason")
+        );
+    }
+
+    private Draft resolvedDraftInMemory(Quote quote, long company) {
+        Draft saved = quote.draft();
+        Draft source = GmailQuoteParser.parseStored(quote.original());
+        var input = (saved.items() == null || saved.items().isEmpty()) ? source.items() : saved.items();
+        var candidates = input.stream().anyMatch(item -> item.variantId() == null) ? linkedVariants(company) : List.<Candidate>of();
+        var lines = input.stream().map(GmailQuoteParser::recoverVariation).map(item -> {
+            var match = source.items().stream().filter(original -> !blank(item.sku())
+                    && item.sku().equalsIgnoreCase(original.sku())).findFirst().orElse(null);
+            return new Line(item.name(), item.sku(), prefer(item.variation(), match == null ? null : match.variation()),
+                    item.quantity(), item.unitPrice(), item.total(),
+                    item.variantId() == null ? matchSku(candidates, item.sku()) : item.variantId());
+        }).toList();
+        return new Draft(prefer(source.email() != null && saved.name() != null && saved.name().contains(source.email())
+                ? source.name() : saved.name(), source.name()), prefer(saved.document(), source.document()),
+                prefer(saved.email(), source.email()), prefer(saved.phone(), source.phone()),
+                prefer(saved.postalCode(), source.postalCode()), prefer(saved.message(), source.message()),
+                saved.total() == null ? source.total() : saved.total(), lines);
     }
 
     private List<Candidate> linkedVariants(long company) {
@@ -114,223 +383,6 @@ public class StoreQuoteService {
         return matches.size() == 1 ? matches.getFirst() : null;
     }
 
-    public List<Summary> list(long company, int page) {
-        return jdbc.query("""
-                select id,subject,received_at,status,order_id,pending_reason from store_quotes where company_id=? and order_id is null and status<>'CONVERTED'
-                order by received_at desc,id desc limit 50 offset ?
-                """, (r, n) -> new Summary(r.getLong("id"), r.getString("subject"), r.getObject("received_at", OffsetDateTime.class),
-                r.getString("status"), r.getObject("order_id", Long.class), r.getString("pending_reason")), company, 50L * Math.max(0, page));
-    }
-
-    public Quote read(long company, long id) {
-        return get(company, id, false);
-    }
-
-    public Quote edit(long company, long id, Draft draft) {
-        var tx = new TransactionTemplate(transactionManager);
-        tx.executeWithoutResult(status -> saveDraft(company, id, draft));
-        promote(company, id);
-        return read(company, id);
-    }
-
-    private void saveDraft(long company, long id, Draft draft) {
-        var quote = get(company, id, true);
-        editable(quote);
-        if (draft.items() == null || draft.items().size() > 500 || draft.items().stream().anyMatch(Objects::isNull)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Revise a lista de itens.");
-        }
-        for (var item : draft.items()) {
-            if (item.variantId() != null && !Boolean.TRUE.equals(jdbc.queryForObject("""
-                    select exists(select 1 from catalog_company_variants where company_id=? and variant_id=? and not hidden)
-                    """, Boolean.class, company, item.variantId()))) {
-                throw new NotFoundException("Variação não encontrada no catálogo da empresa.");
-            }
-        }
-        jdbc.update("update store_quotes set draft=?::jsonb,status='PENDING',pending_reason=null where company_id=? and id=?",
-                mapper.valueToTree(draft).toString(), company, id);
-    }
-
-    @EventListener(ApplicationReadyEvent.class)
-    public void recoverLocalQuotes() {
-        var companies = jdbc.queryForList("""
-                select distinct company_id from store_quotes where order_id is null and status in ('PENDING','ACCEPTED')
-                """, Long.class);
-        companies.forEach(this::reconcile);
-        recoverImportedVariations();
-        recoverCustomerMessages();
-    }
-
-    private void recoverCustomerMessages() {
-        var tx = new TransactionTemplate(transactionManager);
-        var ids = jdbc.queryForList("""
-                select q.id from store_quotes q left join customer_orders o on o.id=q.order_id and o.company_id=q.company_id
-                where nullif(btrim(q.draft->>'message'),'') is null
-                   or (o.origin='LOJA_INTEGRADA' and o.updated_at is null and o.notes=q.draft->>'message')
-                """, Long.class);
-        for (long id : ids) {
-            tx.executeWithoutResult(status -> jdbc.query("""
-                    select company_id,original,draft->>'message' as message,order_id
-                    from store_quotes where id=? for update
-                    """, (org.springframework.jdbc.core.RowCallbackHandler) row -> {
-                long company = row.getLong("company_id");
-                String previous = row.getString("message");
-                Long order = row.getObject("order_id", Long.class);
-                if (blank(previous)) {
-                    String message = GmailQuoteParser.parseStored(row.getString("original")).message();
-                    if (!blank(message)) {
-                        jdbc.update("""
-                                update store_quotes set draft=jsonb_set(draft,'{message}',to_jsonb(?::text))
-                                where company_id=? and id=?
-                                """, message, company, id);
-                    }
-                } else if (order != null) {
-                    jdbc.update("""
-                            update customer_orders set notes=null where id=? and company_id=? and origin='LOJA_INTEGRADA'
-                              and updated_at is null and notes=?
-                            """, order, company, previous);
-                }
-            }, id));
-        }
-    }
-
-    private void recoverImportedVariations() {
-        var tx = new TransactionTemplate(transactionManager);
-        var requests = jdbc.query("""
-                select q.company_id,q.id from store_quotes q join customer_orders o on o.id=q.order_id
-                where o.company_id=q.company_id and o.origin='LOJA_INTEGRADA' and o.status='BUDGET' and o.updated_at is null
-                  and exists(select 1 from jsonb_array_elements(q.draft->'items') item
-                      where nullif(item->>'variation','') is null and item->>'name' ~* ' - (cor|tamanho|variação):')
-                """, (r, n) -> java.util.Map.entry(r.getLong(1), r.getLong(2)));
-        for (var request : requests) {
-            tx.executeWithoutResult(status -> {
-                var quote = get(request.getKey(), request.getValue(), true);
-                var draft = recoveredDraft(quote, request.getKey());
-                for (var item : draft.items()) {
-                    if (item.variantId() == null || blank(item.variation())
-                            || draft.items().stream().filter(line -> Objects.equals(line.variantId(), item.variantId())).count() != 1) continue;
-                    jdbc.update("""
-                            update order_items i set custom_description=? from customer_orders o
-                            where i.order_id=o.id and o.id=? and o.company_id=? and o.updated_at is null
-                              and o.origin='LOJA_INTEGRADA' and o.status='BUDGET' and i.catalog_variant_id=?
-                              and nullif(btrim(i.custom_description),'') is null
-                            """, item.variation(), quote.orderId(), request.getKey(), item.variantId());
-                }
-                jdbc.update("update store_quotes set draft=?::jsonb where company_id=? and id=?",
-                        mapper.valueToTree(draft).toString(), request.getKey(), request.getValue());
-            });
-        }
-    }
-
-    void reconcile(long company) {
-        var ids = jdbc.queryForList("""
-                select id from store_quotes where company_id=? and order_id is null and status in ('PENDING','ACCEPTED')
-                order by received_at,id
-                """, Long.class, company);
-        ids.forEach(id -> promote(company, id));
-    }
-
-    private void promote(long company, long id) {
-        var tx = new TransactionTemplate(transactionManager);
-        tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
-        try {
-            tx.executeWithoutResult(status -> createBudget(company, id));
-        } catch (NotFoundException | ResponseStatusException | org.springframework.dao.DataIntegrityViolationException error) {
-            tx.executeWithoutResult(status -> pending(company, id, "Revise os vínculos e dados cadastrais antes de importar."));
-        }
-    }
-
-    private void createBudget(long company, long id) {
-        // Serialize customer matching and creation across messages from this company.
-        jdbc.query("select pg_advisory_xact_lock(?,?)", rs -> {}, 29002, Long.hashCode(company));
-        var quote = get(company, id, true);
-        if (quote.orderId() != null || "CONVERTED".equals(quote.status()) || "REJECTED".equals(quote.status())) return;
-        Draft draft = recoveredDraft(quote, company);
-        jdbc.update("update store_quotes set draft=?::jsonb where company_id=? and id=?",
-                mapper.valueToTree(draft).toString(), company, id);
-        if (draft.items().isEmpty() || draft.items().stream().anyMatch(item -> item.variantId() == null
-                || item.quantity() == null || item.quantity() < 1 || item.unitPrice() == null || item.unitPrice().signum() <= 0)) {
-            pending(company, id, "Há itens sem vínculo, quantidade ou preço unitário válido.");
-            return;
-        }
-        var matches = customerMatches(company, draft);
-        String document = digits(draft.document());
-        if (matches.size() > 1 || matches.size() == 1 && (!matches.getFirst().active()
-                || !document.isBlank() && !matches.getFirst().document().isBlank()
-                && !document.equals(matches.getFirst().document()))) {
-            pending(company, id, "Os dados do cliente são ambíguos ou pertencem a um cadastro inativo.");
-            return;
-        }
-        Long customerId = matches.isEmpty() ? null : matches.getFirst().id();
-        if (customerId == null && digits(draft.document()).isBlank()
-                && blank(draft.email()) && digits(draft.phone()).isBlank()) {
-            pending(company, id, "Informe CPF/CNPJ, e-mail ou telefone para cadastrar o cliente.");
-            return;
-        }
-        CustomerRequest customer = customerId == null ? new CustomerRequest(draft.name(), draft.name(), draft.postalCode(),
-                null, null, null, null, null, null, draft.document(), draft.email(), draft.phone()) : null;
-        var items = draft.items().stream().map(item -> new CreateCustomerOrderRequest.Item(
-                item.variantId(), null, item.quantity(), item.unitPrice(), item.variation())).toList();
-        var request = new CreateCustomerOrderRequest(customerId, customer, null, items, List.of(), List.of());
-        if (!validator.validate(request).isEmpty()) {
-            pending(company, id, "Revise os dados obrigatórios do cliente, dos itens ou da mensagem.");
-            return;
-        }
-        var administrators = jdbc.queryForList("""
-                select id from app_users where company_id=? and active and deleted_at is null and role='ADMIN'
-                order by id limit 1
-                """, Long.class, company);
-        var actor = administrators.isEmpty() ? null : users.findByIdAndActiveTrue(administrators.getFirst()).orElse(null);
-        if (actor == null) {
-            pending(company, id, "A empresa precisa de um administrador ativo.");
-            return;
-        }
-        var order = orders.createStoreBudget(request, actor);
-        jdbc.update("""
-                update store_quotes set status='CONVERTED',order_id=?,pending_reason=null where company_id=? and id=?
-                """, order.id(), company, id);
-        if (notifications != null) {
-            notifications.notifyNewQuoteOrder(company, id, order.id(), draft.name());
-        }
-    }
-
-    private Draft recoveredDraft(Quote quote, long company) {
-        Draft saved = quote.draft();
-        Draft source = GmailQuoteParser.parseStored(quote.original());
-        var input = saved.items().isEmpty() ? source.items() : saved.items();
-        var candidates = input.stream().anyMatch(item -> item.variantId() == null) ? linkedVariants(company) : List.<Candidate>of();
-        var lines = input.stream().map(GmailQuoteParser::recoverVariation).map(item -> {
-            var match = source.items().stream().filter(original -> !blank(item.sku())
-                    && item.sku().equalsIgnoreCase(original.sku())).findFirst().orElse(null);
-            return new Line(item.name(), item.sku(), prefer(item.variation(), match == null ? null : match.variation()),
-                    item.quantity(), item.unitPrice(), item.total(),
-                    item.variantId() == null ? matchSku(candidates, item.sku()) : item.variantId());
-        }).toList();
-        return new Draft(prefer(source.email() != null && saved.name() != null && saved.name().contains(source.email())
-                ? source.name() : saved.name(), source.name()), prefer(saved.document(), source.document()),
-                prefer(saved.email(), source.email()), prefer(saved.phone(), source.phone()),
-                prefer(saved.postalCode(), source.postalCode()), prefer(saved.message(), source.message()),
-                saved.total() == null ? source.total() : saved.total(), lines);
-    }
-
-    private void pending(long company, long id, String reason) {
-        int updated = jdbc.update("update store_quotes set pending_reason=? where company_id=? and id=? and order_id is null",
-                reason, company, id);
-        if (updated > 0 && notifications != null) {
-            String customerName = jdbc.query(
-                    "select draft->>'name' from store_quotes where company_id=? and id=?",
-                    (r, n) -> r.getString(1), company, id
-            ).stream().findFirst().orElse(null);
-            notifications.notifyNewQuotePending(company, id, customerName, reason);
-        }
-    }
-
-    public String orderOriginal(long company, long order) {
-        return jdbc.query("""
-                select original from store_quotes where company_id=? and order_id=?
-                """, (r, n) -> GmailQuoteParser.displayOriginal(r.getString(1)), company, order)
-                .stream().findFirst().orElseThrow(() -> new NotFoundException("Mensagem original não encontrada."));
-    }
-
     private Quote get(long company, long id, boolean lock) {
         var quote = jdbc.query("select * from store_quotes where company_id=? and id=?" + (lock ? " for update" : ""),
                 this::row, company, id).stream().findFirst().orElseThrow(() -> new NotFoundException("Orçamento não encontrado."));
@@ -341,17 +393,19 @@ public class StoreQuoteService {
     }
 
     private Quote row(ResultSet row, int n) throws SQLException {
+        return new Quote(row.getLong("id"), row.getString("subject"), row.getString("sender"),
+                row.getObject("received_at", OffsetDateTime.class), row.getString("status"),
+                row.getObject("order_id", Long.class), row.getString("original"),
+                parseDraft(row.getString("draft")), null, row.getString("pending_reason"));
+    }
+
+    private Draft parseDraft(String json) {
         try {
-            return new Quote(row.getLong("id"), row.getString("subject"), row.getString("sender"),
-                    row.getObject("received_at", OffsetDateTime.class), row.getString("status"),
-                    row.getObject("order_id", Long.class), row.getString("original"),
-                    mapper.readValue(row.getString("draft"), Draft.class), null, row.getString("pending_reason"));
+            return mapper.readValue(json, Draft.class);
         } catch (JsonProcessingException invalid) {
             throw new IllegalStateException("O orçamento armazenado não pôde ser lido.", invalid);
         }
     }
-
-    private record CustomerMatch(long id, boolean active, String document) {}
 
     private Long matchCustomer(long company, Draft draft) {
         var matches = customerMatches(company, draft);
@@ -375,9 +429,10 @@ public class StoreQuoteService {
     private static String digits(String value) { return Objects.toString(value, "").replaceAll("[^0-9]", ""); }
     private static boolean blank(String value) { return value == null || value.isBlank(); }
     private static String prefer(String value, String fallback) { return blank(value) ? fallback : value; }
-
-    private static void editable(Quote quote) {
-        if ("CONVERTED".equals(quote.status())) throw conflict("Este orçamento já foi convertido.");
+    private static String truncate(String value, int max) {
+        if (value == null) return "";
+        String trimmed = value.strip();
+        return trimmed.length() <= max ? trimmed : trimmed.substring(0, max);
     }
 
     private static ResponseStatusException conflict(String reason) {

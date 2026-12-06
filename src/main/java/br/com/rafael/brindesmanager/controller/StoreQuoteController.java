@@ -18,7 +18,7 @@ public class StoreQuoteController {
     private final StoreQuoteService quotes;
 
     @GetMapping
-    List<Summary> list(@RequestParam(defaultValue="0") int page) {
+    List<Summary> list(@RequestParam(defaultValue = "0") int page) {
         return quotes.list(user.getCurrentCompanyId(), page);
     }
 
