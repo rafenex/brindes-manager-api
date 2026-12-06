@@ -67,7 +67,7 @@ public class CustomerOrderService {
                 : customerService.findActiveCustomerByIdAndCompany(request.customerId(), company);
 
         CustomerOrder order = CustomerOrder.builder()
-                .code(imported ? "LI-" + java.util.UUID.randomUUID().toString().replace("-", "").substring(0, 26) : generateOrderCode())
+                .code(nextOrderCode(company))
                 .origin(imported ? "LOJA_INTEGRADA" : "MANUAL")
                 .unread(false)
                 .sourceQuoteId(sourceQuoteId)
@@ -342,8 +342,15 @@ public class CustomerOrderService {
         return total;
     }
 
-    private String generateOrderCode() {
-        return "PED-" + System.currentTimeMillis();
+    private String nextOrderCode(long companyId) {
+        Long nextNumber = jdbc.queryForObject("""
+                insert into company_order_sequences (company_id, last_number)
+                values (?, 1)
+                on conflict (company_id) do update
+                set last_number = company_order_sequences.last_number + 1
+                returning last_number
+                """, Long.class, companyId);
+        return String.format("%06d", nextNumber);
     }
 
     private CustomerOrderResponse toResponse(CustomerOrder order) {
