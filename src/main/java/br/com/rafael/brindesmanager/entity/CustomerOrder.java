@@ -44,6 +44,9 @@ public class CustomerOrder {
     @Column(nullable = false, updatable = false)
     private boolean unread;
 
+    @Column(name = "source_quote_id")
+    private Long sourceQuoteId;
+
     @Column(precision = 38, scale = 2)
     private BigDecimal totalAmount;
 

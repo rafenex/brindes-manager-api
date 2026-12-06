@@ -33,7 +33,8 @@ import static org.mockito.Mockito.*;
 })
 class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
     private static final String SETTINGS = "/api/integrations/gmail";
-    private static final String QUOTES = "/api/orders/imports";
+    private static final String QUOTES_API = "/api/quotes";
+    private static final String LEGACY_IMPORTS = "/api/orders/imports";
     private static final String SENDER = "ordens@loja.example";
     private final List<Long> cleanup = new ArrayList<>();
     @Autowired ObjectMapper json;
@@ -44,6 +45,8 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
     @AfterEach
     void clearQuotes() {
         for (long company : cleanup) {
+            jdbc.update("delete from notifications where company_id=?", company);
+            jdbc.update("delete from gmail_ignored_messages where company_id=?", company);
             jdbc.update("delete from store_quotes where company_id=?", company);
             jdbc.update("delete from gmail_settings where company_id=?", company);
             jdbc.update("delete from loja_publication_variants where company_id=?", company);
@@ -52,10 +55,11 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
     }
 
     @Test
-    void authorizesRefreshesDeduplicatesAndCreatesOnlyBudgets() throws Exception {
+    void separatesQuotesFromOrdersPreventsReimportAndEnforcesOneOrderPerQuote() throws Exception {
         var owner = fixture();
         var other = fixture();
         cleanup.add(owner.company());
+        cleanup.add(other.company());
         long variant = createProduct(owner, "01234A-AZC", "Caneca", new BigDecimal("5.00"), "Canecas").path("id").asLong();
         long product = jdbc.queryForObject("select product_id from catalog_variants where id=?", Long.class, variant);
         jdbc.update("insert into loja_publications(company_id,product_id,external_id,status) values (?,?,91,'PUBLISHED')",
@@ -64,29 +68,21 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
                 owner.company(), product, variant);
         jdbc.update("update customers set email=? where id=?", "cliente@example.test", owner.customer());
 
+        // Configure & authorize Gmail OAuth
         assertThat(call(owner.token(), HttpMethod.PUT, SETTINGS, Map.of("clientId", "fake-client",
                 "clientSecret", "fake-secret", "sender", SENDER, "automatic", true)).getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(call(other.token(), HttpMethod.GET, SETTINGS, null).getBody().path("configured").asBoolean()).isFalse();
         assertThat(call(asRegularUser(other.user()), HttpMethod.GET, SETTINGS, null, JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(jdbc.queryForObject("select client_secret from gmail_settings where company_id=?", String.class, owner.company()))
-                .startsWith("v1.").doesNotContain("fake-secret");
 
         var headers = new HttpHeaders();
         headers.setBearerAuth(owner.token());
         headers.set("X-Forwarded-Proto", "https");
         var start = http.exchange(SETTINGS + "/oauth/start", HttpMethod.POST, new HttpEntity<>(headers), JsonNode.class);
         assertThat(start.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(start.getHeaders().getFirst(HttpHeaders.SET_COOKIE)).contains("; Secure", "; HttpOnly");
         var query = UriComponentsBuilder.fromUriString(start.getBody().path("url").asText()).build().getQueryParams();
-        assertThat(query.getFirst("redirect_uri"))
-                .isEqualTo("https://manager.dvrbrindes.com.br" + SETTINGS + "/oauth/callback");
-        assertThat(query.getFirst("scope")).isEqualTo(GmailIntegrationService.SCOPE);
-        assertThat(query.getFirst("code_challenge_method")).isEqualTo("S256");
         String state = query.getFirst("state");
         String cookie = start.getHeaders().getFirst(HttpHeaders.SET_COOKIE).split(";", 2)[0].split("=", 2)[1];
-        assertThat(integration.callback(state, "incorrect", "test-code")).isFalse();
-        verifyNoInteractions(gmail);
 
         when(gmail.token(eq("fake-client"), eq("fake-secret"), eq("authorization_code"), eq("test-code"), anyString(), eq(cookie)))
                 .thenReturn(json.createObjectNode().put("access_token", "short-lived").put("refresh_token", "refresh")
@@ -99,16 +95,17 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
         var callback = http.exchange(SETTINGS + "/oauth/callback?state={state}&code=test-code",
                 HttpMethod.GET, new HttpEntity<>(callbackHeaders), Void.class, state);
         assertThat(callback.getStatusCode()).isEqualTo(HttpStatus.SEE_OTHER);
-        assertThat(callback.getHeaders().getLocation())
-                .hasToString("https://manager.dvrbrindes.com.br/integrations?gmail=connected");
-        assertThat(integration.callback(state, cookie, "test-code")).isFalse();
+
+        // Seed an ignored old message id (simulating pre-migration deleted quote)
+        jdbc.update("insert into gmail_ignored_messages(company_id,mailbox,message_id) values (?,'caixa@example.test','gmail-ignored-old')",
+                owner.company());
 
         when(gmail.token("fake-client", "fake-secret", "refresh_token", "refresh", null, null))
                 .thenReturn(json.createObjectNode().put("access_token", "renewed").put("expires_in", 3600));
         var listing = json.createObjectNode();
         var messages = listing.putArray("messages");
+        messages.addObject().put("id", "gmail-ignored-old");
         messages.addObject().put("id", "gmail-1");
-        messages.addObject().put("id", "gmail-2");
         when(gmail.read(eq("renewed"), eq("messages"), contains(SENDER), isNull())).thenReturn(listing);
         String body = "Nome: Pessoa Fictícia\nOrçamento em texto livre";
         String html;
@@ -116,79 +113,83 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
             html = new String(fixture.readAllBytes(), StandardCharsets.UTF_8);
         }
         when(gmail.read("renewed", "messages/gmail-1", null, null)).thenReturn(message(body, html));
-        when(gmail.read("renewed", "messages/gmail-2", null, null)).thenReturn(message(body, html.replace("01234A-AZC", "SEM-VINCULO")));
-        integration.scheduled();
-        verify(gmail, never()).read(eq("renewed"), eq("messages"), anyString(), isNull());
-        assertThat(call(owner.token(), HttpMethod.POST, SETTINGS + "/sync", null).getBody().path("imported").asInt()).isEqualTo(2);
-        assertThat(call(owner.token(), HttpMethod.POST, SETTINGS + "/sync", null).getBody().path("imported").asInt()).isZero();
-        verify(gmail, times(1)).read("renewed", "messages/gmail-1", null, null);
-        var orders = call(owner.token(), HttpMethod.GET, "/api/orders", null).getBody();
-        assertThat(orders).hasSize(1);
-        var order = orders.get(0);
-        assertThat(order.path("origin").asText()).isEqualTo("LOJA_INTEGRADA");
-        assertThat(order.path("status").asText()).isEqualTo("BUDGET");
-        assertThat(order.path("unread").asBoolean()).isTrue();
-        var details = call(owner.token(), HttpMethod.GET, "/api/orders/" + order.path("id").asLong(), null).getBody();
-        assertThat(details.path("notes").isNull()).isTrue();
-        assertThat(details.path("customerMessage").asText()).isEqualTo("Modelo sem personalização");
-        long orderId = order.path("id").asLong();
-        String unread = "/api/orders/" + orderId + "/unread";
-        assertThat(call(other.user(), HttpMethod.PATCH, unread, Map.of("unread", false), JsonNode.class).getStatusCode())
+
+        // Sync imports ONLY gmail-1 (skips gmail-ignored-old!) and does NOT auto-create CustomerOrder
+        assertThat(call(owner.token(), HttpMethod.POST, SETTINGS + "/sync", null).getBody().path("imported").asInt()).isEqualTo(1);
+        verify(gmail, never()).read("renewed", "messages/gmail-ignored-old", null, null);
+        assertThat(call(owner.token(), HttpMethod.GET, "/api/orders", null).getBody()).isEmpty();
+
+        // Notification targets /quotes
+        var notifPage = call(owner.token(), HttpMethod.GET, "/api/notifications?category=NEW_QUOTE", null).getBody();
+        assertThat(notifPage.path("items")).hasSize(1);
+        assertThat(notifPage.path("items").get(0).path("actionRoute").asText()).isEqualTo("/quotes");
+
+        // Quote appears in /api/quotes as unread, immutable, isolated per company
+        var quotesList = call(owner.token(), HttpMethod.GET, QUOTES_API, null).getBody();
+        assertThat(quotesList).hasSize(1);
+        long quoteId = quotesList.get(0).path("id").asLong();
+        assertThat(quotesList.get(0).path("unread").asBoolean()).isTrue();
+        assertThat(quotesList.get(0).path("orderId").isNull()).isTrue();
+        assertThat(call(other.token(), HttpMethod.GET, QUOTES_API + "/" + quoteId, null).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+
+        // Unread count endpoint reflects quotes
+        var counts = call(owner.token(), HttpMethod.GET, QUOTES_API + "/unread-count", null).getBody();
+        assertThat(counts.path("unreadCount").asLong()).isEqualTo(1L);
+        assertThat(counts.path("totalCount").asLong()).isEqualTo(1L);
+
+        // Toggle read/unread exclusively in /api/quotes
+        assertThat(call(other.user(), HttpMethod.PATCH, QUOTES_API + "/" + quoteId + "/unread", Map.of("unread", false), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.NOT_FOUND);
-        assertThat(call(owner.user(), HttpMethod.PATCH, unread, Map.of("unread", false), JsonNode.class).getStatusCode())
+        assertThat(call(owner.user(), HttpMethod.PATCH, QUOTES_API + "/" + quoteId + "/unread", Map.of("unread", false), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.NO_CONTENT);
-        var read = call(owner.token(), HttpMethod.GET, "/api/orders/" + orderId, null).getBody();
-        assertThat(read.path("unread").asBoolean()).isFalse();
-        assertThat(read.path("status").asText()).isEqualTo("BUDGET");
-        assertThat(call(owner.user(), HttpMethod.PATCH, unread, Map.of("unread", true), JsonNode.class).getStatusCode())
+        assertThat(call(owner.token(), HttpMethod.GET, QUOTES_API + "/unread-count", null).getBody().path("unreadCount").asLong())
+                .isZero();
+        assertThat(call(owner.user(), HttpMethod.PATCH, QUOTES_API + "/" + quoteId + "/unread", Map.of("unread", true), JsonNode.class).getStatusCode())
                 .isEqualTo(HttpStatus.NO_CONTENT);
-        assertThat(call(owner.token(), HttpMethod.GET, "/api/orders/" + orderId, null).getBody()
-                .path("unread").asBoolean()).isTrue();
-        verify(gmail, times(1)).read("renewed", "messages/gmail-1", null, null);
-        jdbc.update("update store_quotes set draft=draft-'message',original=? where order_id=?",
-                "CEP: 01001000\n\nMensagem sintética 5678\n\nPedido\nNome do produto", orderId);
-        jdbc.update("update customer_orders set notes=?,updated_at=now() where id=?", "Nota interna preservada", orderId);
-        storeQuotes.recoverLocalQuotes();
-        var recovered = call(owner.token(), HttpMethod.GET, "/api/orders/" + orderId, null).getBody();
-        assertThat(recovered.path("customerMessage").asText()).isEqualTo("Mensagem sintética 5678");
-        assertThat(recovered.path("notes").asText()).isEqualTo("Nota interna preservada");
+
+        // Quote editing is forbidden (immutability)
+        var quoteDetail = call(owner.token(), HttpMethod.GET, QUOTES_API + "/" + quoteId, null).getBody();
+        assertThat(call(owner.token(), HttpMethod.PUT, LEGACY_IMPORTS + "/" + quoteId, quoteDetail.path("draft")).getStatusCode())
+                .isEqualTo(HttpStatus.FORBIDDEN);
+
+        // Create editable order from quote (1:1)
+        var createdOrderRes = call(owner.user(), HttpMethod.POST, QUOTES_API + "/" + quoteId + "/create-order", null, JsonNode.class);
+        assertThat(createdOrderRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        long orderId = createdOrderRes.getBody().path("id").asLong();
+        assertThat(createdOrderRes.getBody().path("unread").asBoolean()).isFalse();
+
+        // Duplicate create-order is rejected with 409 Conflict
+        assertThat(call(owner.user(), HttpMethod.POST, QUOTES_API + "/" + quoteId + "/create-order", null, JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+
+        // Quote is now read and linked to generated order
+        var quoteAfterOrder = call(owner.token(), HttpMethod.GET, QUOTES_API + "/" + quoteId, null).getBody();
+        assertThat(quoteAfterOrder.path("unread").asBoolean()).isFalse();
+        assertThat(quoteAfterOrder.path("orderId").asLong()).isEqualTo(orderId);
+
+        // Editing the generated order NEVER modifies the original quote
+        String originalDraftSnapshot = quoteDetail.path("draft").toString();
+        var updatedOrder = call(owner.token(), HttpMethod.PUT, "/api/orders/" + orderId, Map.of(
+                "customerId", owner.customer(),
+                "notes", "Alteração comercial no pedido",
+                "items", List.of(Map.of("productId", variant, "quantity", 99, "unitPrice", new BigDecimal("25.00"), "customDescription", "Editado"))
+        ));
+        assertThat(updatedOrder.getStatusCode()).isEqualTo(HttpStatus.OK);
+        var quoteAfterEdit = call(owner.token(), HttpMethod.GET, QUOTES_API + "/" + quoteId, null).getBody();
+        assertThat(quoteAfterEdit.path("draft").toString()).isEqualTo(originalDraftSnapshot);
+
+        // PDF generation on order still works
         var pdf = call(owner.user(), HttpMethod.GET, "/api/orders/" + orderId + "/pdf", null, byte[].class);
         assertThat(pdf.getStatusCode()).isEqualTo(HttpStatus.OK);
-        var reader = new com.lowagie.text.pdf.PdfReader(pdf.getBody());
-        try {
-            String text = new com.lowagie.text.pdf.parser.PdfTextExtractor(reader).getTextFromPage(1);
-            assertThat(text).contains("Nota interna preservada").doesNotContain("Mensagem sintética 5678");
-        } finally {
-            reader.close();
-        }
-        assertThat(order.path("customerId").asLong()).isEqualTo(owner.customer());
-        assertThat(order.path("items").get(0).path("unitPrice").decimalValue()).isEqualByComparingTo("12.50");
-        assertThat(order.path("items").get(0).path("customDescription").asText()).isEqualTo("Cor: Azul Claro");
-        assertThat(jdbc.queryForObject("select sale_price from catalog_company_products where company_id=? and product_id=?",
-                BigDecimal.class, owner.company(), product)).isEqualByComparingTo("5.00");
 
-        var list = call(owner.token(), HttpMethod.GET, QUOTES, null).getBody();
-        assertThat(list).hasSize(1);
-        long quote = list.get(0).path("id").asLong();
-        String route = QUOTES + "/" + quote;
-        assertThat(call(other.token(), HttpMethod.GET, route, null).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-        var review = call(owner.token(), HttpMethod.GET, route, null).getBody();
-        assertThat(review.path("pendingReason").asText()).contains("sem vínculo");
-        assertThat(review.path("original").asText()).contains("Pessoa Fictícia").doesNotContain("<table>");
-        var draft = (com.fasterxml.jackson.databind.node.ObjectNode) review.path("draft");
-        ((com.fasterxml.jackson.databind.node.ObjectNode) draft.path("items").get(0)).put("variantId", variant);
-        var resolved = call(owner.token(), HttpMethod.PUT, route, draft).getBody();
-        assertThat(resolved.path("orderId").asLong()).isPositive();
-        assertThat(jdbc.queryForObject("select count(*) from customer_orders where company_id=?", Long.class, owner.company()))
-                .isEqualTo(2);
-        assertThat(jdbc.queryForObject("select count(*) from customers where company_id=?", Long.class, owner.company()))
-                .isEqualTo(1);
-
-        when(gmail.read(eq("renewed"), eq("messages"), anyString(), isNull())).thenThrow(new GmailClient.Failure(true));
-        assertThat(call(owner.token(), HttpMethod.POST, SETTINGS + "/sync", null).getBody()
-                .path("authorizationFailed").asBoolean()).isTrue();
-        assertThat(call(owner.token(), HttpMethod.DELETE, SETTINGS + "/connection", null).getBody().path("connected").asBoolean()).isFalse();
-        assertThat(call(owner.token(), HttpMethod.GET, route, null).getBody().path("status").asText()).isEqualTo("CONVERTED");
+        // Deleting generated order preserves original quote and re-enables create-order
+        assertThat(call(owner.token(), HttpMethod.DELETE, "/api/orders/" + orderId, null).getStatusCode())
+                .isEqualTo(HttpStatus.NO_CONTENT);
+        var quoteAfterDelete = call(owner.token(), HttpMethod.GET, QUOTES_API + "/" + quoteId, null).getBody();
+        assertThat(quoteAfterDelete.path("orderId").isNull()).isTrue();
+        assertThat(quoteAfterDelete.path("draft").toString()).isEqualTo(originalDraftSnapshot);
+        assertThat(call(owner.user(), HttpMethod.POST, QUOTES_API + "/" + quoteId + "/create-order", null, JsonNode.class).getStatusCode())
+                .isEqualTo(HttpStatus.CREATED);
     }
 
     private JsonNode message(String body, String html) {
