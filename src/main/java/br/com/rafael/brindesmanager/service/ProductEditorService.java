@@ -92,6 +92,7 @@ public class ProductEditorService {
     private final CatalogPricingService pricing;
     private final SupplierService suppliers;
     private final ProductSeoService seoService;
+    private final ImageStorageService imageStorageService;
 
     @Transactional(readOnly = true)
     public ProductSeoService.Generated suggestSeo(SeoSuggestRequest request) {
@@ -303,6 +304,26 @@ public class ProductEditorService {
                     where cv.company_id = ? and cv.variant_id = v.id and v.product_id = ?
                       and v.external_code is null and not cv.hidden
                     """, request.sourcePrice(), company, id);
+        }
+
+        if (!creating) {
+            var removedUrls = new HashSet<String>(decodeUrls(current.imageUrls(), null));
+            for (Option option : existing) {
+                if (option.variant().imageUrls() != null) {
+                    removedUrls.addAll(option.variant().imageUrls());
+                }
+            }
+            if (request.imageUrls() != null) {
+                request.imageUrls().forEach(removedUrls::remove);
+            }
+            for (VariantRequest variant : request.variants()) {
+                if (variant.imageUrls() != null) {
+                    variant.imageUrls().forEach(removedUrls::remove);
+                }
+            }
+            if (!removedUrls.isEmpty()) {
+                imageStorageService.scheduleCleanupAfterCommit(company, removedUrls);
+            }
         }
         return read(company, id);
     }

@@ -44,6 +44,9 @@ public class Company {
     @Column(name = "logo_content_type", length = 100)
     private String logoContentType;
 
+    @Column(name = "logo_url", columnDefinition = "text")
+    private String logoUrl;
+
     @PrePersist
     public void prePersist() {
         this.active = true;

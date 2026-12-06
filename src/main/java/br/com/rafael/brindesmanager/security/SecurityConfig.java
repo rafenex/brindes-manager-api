@@ -53,6 +53,7 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/integrations/gmail/oauth/callback").permitAll()
                         .requestMatchers("/api/system-admin", "/api/system-admin/**").hasRole("SUPER_ADMIN")
+                        .requestMatchers("/api/images", "/api/images/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers("/api/integrations/gmail", "/api/integrations/gmail/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers("/api/users/**", "/api/integrations/xbz", "/api/integrations/xbz/**", "/api/integrations/loja-integrada",
                                 "/api/integrations/loja-integrada/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
@@ -71,7 +72,7 @@ public class SecurityConfig {
                         request -> request.getRequestURI().substring(request.getContextPath().length())
                                 .matches("/api/users/[^/]+|/api/suppliers/[^/]+/xbz/catalog/sync"
                                         + "|/api/xbz/catalog|/api/catalog|/api/integrations/loja-integrada(?:/test)?"
-                                        + "|/api/notifications(?:/.*)?|/api/system-admin(?:/.*)?"))
+                                        + "|/api/notifications(?:/.*)?|/api/system-admin(?:/.*)?|/api/images(?:/.*)?"))
                         .defaultAuthenticationEntryPointFor(new Http403ForbiddenEntryPoint(), request -> true))
                 .authenticationProvider(authenticationProvider())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)

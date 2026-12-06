@@ -61,7 +61,7 @@ public class OrderPdfService {
         PdfPCell branding = new PdfPCell();
         branding.setBorder(Rectangle.NO_BORDER);
         branding.setPaddingRight(8);
-        byte[] logo = company.getLogo();
+        byte[] logo = resolveCompanyLogoBytes(company);
         if (logo != null && logo.length > 0) {
             Image logoImage = Image.getInstance(logo);
             logoImage.scaleToFit(120, 60);
@@ -94,6 +94,28 @@ public class OrderPdfService {
         header.addCell(branding);
         header.addCell(infoColumn(orderInfo));
         document.add(header);
+    }
+
+    private byte[] resolveCompanyLogoBytes(Company company) {
+        if (company.getLogoUrl() != null && !company.getLogoUrl().isBlank()) {
+            try {
+                var client = java.net.http.HttpClient.newBuilder()
+                        .connectTimeout(java.time.Duration.ofSeconds(5))
+                        .followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
+                        .build();
+                var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(company.getLogoUrl().trim()))
+                        .timeout(java.time.Duration.ofSeconds(5))
+                        .GET()
+                        .build();
+                var response = client.send(request, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+                if (response.statusCode() >= 200 && response.statusCode() < 300 && response.body() != null && response.body().length > 0) {
+                    return response.body();
+                }
+            } catch (Exception ignored) {
+                // Keep PDF generation resilient if external logo URL is temporarily unreachable
+            }
+        }
+        return company.getLogo();
     }
 
     private void addCustomerDetails(Document document, Customer customer) throws DocumentException {

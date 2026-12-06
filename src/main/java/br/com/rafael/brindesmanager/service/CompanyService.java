@@ -11,28 +11,20 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.io.IOException;
-import java.util.Set;
+import java.net.URI;
+import java.util.List;
 
 @Service
 @RequiredArgsConstructor
 public class CompanyService {
 
-    private static final long MAX_LOGO_SIZE = 2 * 1024 * 1024; // 2 MB
-
-    private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of(
-            "image/png",
-            "image/jpeg",
-            "image/webp"
-    );
-
     private final CompanyRepository companyRepository;
     private final CurrentUserService currentUserService;
+    private final ImageStorageService imageStorageService;
 
     @Transactional(readOnly = true)
     public CompanyResponse findCurrentCompany() {
         Company company = getCurrentCompany();
-
         return toResponse(company);
     }
 
@@ -46,52 +38,62 @@ public class CompanyService {
         company.setPhone(request.phone());
 
         Company updatedCompany = companyRepository.save(company);
-
         return toResponse(updatedCompany);
     }
 
     @Transactional
-    public void updateLogo(MultipartFile file) {
-        validateLogo(file);
-
-        Company company = getCurrentCompany();
-
-        try {
-            company.setLogo(file.getBytes());
-            company.setLogoContentType(file.getContentType());
-
-            companyRepository.save(company);
-        } catch (IOException ex) {
-            throw new BusinessException("Não foi possível salvar a logo da empresa");
-        }
-    }
-
-    @Transactional(readOnly = true)
-    public byte[] getLogo() {
-        Company company = getCurrentCompany();
-
-        if (company.getLogo() == null || company.getLogo().length == 0) {
-            throw new BusinessException("Empresa não possui logo cadastrada");
+    public CompanyResponse updateLogoUrl(String rawLogoUrl) {
+        String normalized = normalizeOptionalUrl(rawLogoUrl);
+        if (normalized == null) {
+            throw new BusinessException("Informe uma URL válida para o logo da empresa.");
         }
 
-        return company.getLogo();
+        Company company = getCurrentCompany();
+        String previousLogoUrl = company.getLogoUrl();
+
+        company.setLogoUrl(normalized);
+        company.setLogo(null);
+        company.setLogoContentType(null);
+        Company saved = companyRepository.save(company);
+
+        if (previousLogoUrl != null && !previousLogoUrl.equals(normalized)) {
+            imageStorageService.scheduleCleanupAfterCommit(company.getId(), List.of(previousLogoUrl));
+        }
+
+        return toResponse(saved);
     }
 
-    @Transactional(readOnly = true)
-    public String getLogoContentType() {
+    @Transactional
+    public CompanyResponse updateLogo(MultipartFile file) {
         Company company = getCurrentCompany();
+        String previousLogoUrl = company.getLogoUrl();
 
-        return company.getLogoContentType();
+        var uploaded = imageStorageService.upload(company.getId(), file);
+        company.setLogoUrl(uploaded.url());
+        company.setLogo(null);
+        company.setLogoContentType(null);
+        Company saved = companyRepository.save(company);
+
+        if (previousLogoUrl != null && !previousLogoUrl.equals(uploaded.url())) {
+            imageStorageService.scheduleCleanupAfterCommit(company.getId(), List.of(previousLogoUrl));
+        }
+
+        return toResponse(saved);
     }
 
     @Transactional
     public void deleteLogo() {
         Company company = getCurrentCompany();
+        String previousLogoUrl = company.getLogoUrl();
 
+        company.setLogoUrl(null);
         company.setLogo(null);
         company.setLogoContentType(null);
-
         companyRepository.save(company);
+
+        if (previousLogoUrl != null && !previousLogoUrl.isBlank()) {
+            imageStorageService.scheduleCleanupAfterCommit(company.getId(), List.of(previousLogoUrl));
+        }
     }
 
     private Company getCurrentCompany() {
@@ -100,33 +102,35 @@ public class CompanyService {
                 .getCompany();
     }
 
-    private void validateLogo(MultipartFile file) {
-        if (file == null || file.isEmpty()) {
-            throw new BusinessException("A logo é obrigatória");
+    private String normalizeOptionalUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return null;
         }
-
-        if (file.getSize() > MAX_LOGO_SIZE) {
-            throw new BusinessException("A logo deve ter no máximo 2 MB");
-        }
-
-        if (file.getContentType() == null
-                || !ALLOWED_CONTENT_TYPES.contains(file.getContentType())) {
-
-            throw new BusinessException(
-                    "Formato de logo inválido. Utilize PNG, JPG ou WEBP"
-            );
+        String trimmed = rawUrl.trim();
+        try {
+            URI uri = URI.create(trimmed);
+            String scheme = uri.getScheme();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                    || uri.getHost() == null || uri.getHost().isBlank()) {
+                throw new BusinessException("URL de imagem inválida. Utilize um endereço http:// ou https://.");
+            }
+            return trimmed;
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException("URL de imagem inválida.");
         }
     }
 
     private CompanyResponse toResponse(Company company) {
+        String logoUrl = company.getLogoUrl();
+        boolean hasLogo = logoUrl != null && !logoUrl.isBlank();
         return new CompanyResponse(
                 company.getId(),
                 company.getName(),
                 company.getAddress(),
                 company.getEmail(),
                 company.getPhone(),
-                company.getLogo() != null
-                        && company.getLogo().length > 0
+                hasLogo,
+                logoUrl
         );
     }
 }

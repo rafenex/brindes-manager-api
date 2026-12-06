@@ -39,6 +39,7 @@ public class ManualProductService {
     private final CurrentUserService currentUserService;
     private final JdbcTemplate jdbc;
     private final SupplierService suppliers;
+    private final ImageStorageService imageStorageService;
 
     @Transactional
     public ProductResponse create(CreateProductRequest request) {
@@ -144,14 +145,32 @@ public class ManualProductService {
     public void delete(Long id) {
         Long companyId = currentUserService.getCurrentCompanyId();
         ManualRow current = requireRow(companyId, id, true);
+        List<String> candidateUrls = jdbc.queryForList("""
+                select distinct u from (
+                    select jsonb_array_elements_text(cp.image_urls) as u
+                    from catalog_company_products cp
+                    where cp.company_id = ? and cp.product_id = ? and cp.image_urls is not null
+                    union
+                    select jsonb_array_elements_text(cv.image_urls) as u
+                    from catalog_company_variants cv
+                    join catalog_variants v on v.id = cv.variant_id
+                    where cv.company_id = ? and v.product_id = ? and cv.image_urls is not null
+                    union
+                    select v.image_url as u
+                    from catalog_variants v
+                    where v.product_id = ? and v.owner_company_id = ? and v.image_url is not null
+                ) imgs
+                where u is not null and btrim(u) <> ''
+                """, String.class, companyId, current.productId(), companyId, current.productId(), current.productId(), companyId);
         jdbc.update("""
                 update catalog_products set active = false, updated_at = now()
                 where id = ? and owner_company_id = ? and source = 'MANUAL'
                 """, current.productId(), companyId);
         jdbc.update("""
                 update catalog_variants set active = false, updated_at = now()
-                where id = ? and owner_company_id = ?
-                """, id, companyId);
+                where product_id = ? and owner_company_id = ?
+                """, current.productId(), companyId);
+        imageStorageService.scheduleCleanupAfterCommit(companyId, candidateUrls);
     }
 
     @Transactional(readOnly = true)

@@ -6,6 +6,7 @@ public record CompanyResponse(
         String address,
         String email,
         String phone,
-        Boolean hasLogo
+        Boolean hasLogo,
+        String logoUrl
 ) {
 }
