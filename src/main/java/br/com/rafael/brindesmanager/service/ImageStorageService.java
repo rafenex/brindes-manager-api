@@ -244,8 +244,12 @@ public class ImageStorageService {
                         select 1 from loja_publication_images lpi
                         where lpi.url = ?
                     )
+                    or exists(
+                        select 1 from product_instagram_posts pip
+                        where pip.image_url = ?
+                    )
                 )
-                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
+                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
         return Boolean.TRUE.equals(referenced);
     }
 
