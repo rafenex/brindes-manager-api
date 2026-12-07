@@ -108,18 +108,19 @@ public class GeminiCaptionGeneratorClient implements InstagramCaptionGeneratorCl
             }
             sb.append("- Descrição: ").append(desc).append("\n");
         }
-        sb.append("\nSegmento / aplicação do brinde:\n");
-        sb.append("- Segmento escolhido: ").append(request.scenarioName()).append("\n");
-        sb.append("- Contexto de aplicação: ").append(request.scenarioDescription()).append("\n");
+        sb.append("\nContexto / descrição do post:\n");
         if (request.postDetails() != null && !request.postDetails().isBlank()) {
-            sb.append("- Detalhes adicionais para este post: ").append(request.postDetails().trim()).append("\n");
+            sb.append("- Descrição informada: ").append(request.postDetails().trim()).append("\n");
+        }
+        if (request.scenarioDescription() != null && !request.scenarioDescription().isBlank()) {
+            sb.append("- Aplicação sugerida: ").append(request.scenarioDescription().trim()).append("\n");
         }
         sb.append("\nRegras obrigatórias:\n");
         sb.append("- Limite rigoroso: a legenda inteira deve ser curta e ter no máximo 300 caracteres.\n");
         sb.append("- Escreva sempre na voz da empresa de brindes (").append(request.companyName()).append("), oferecendo brindes personalizados para empresas.\n");
         sb.append("- Comece diretamente pelo produto e pela personalização com a marca do cliente.\n");
-        sb.append("- Use o segmento escolhido apenas para indicar a aplicação comercial do brinde (ex.: ações de imobiliárias, concessionárias, RH, eventos etc.).\n");
-        sb.append("- Evite histórias sobre pessoas, momentos emocionais e frases que façam parecer que somos a imobiliária ou a empresa retratada na cena.\n");
+        sb.append("- Use o contexto descrito apenas para indicar a aplicação comercial do brinde.\n");
+        sb.append("- Evite histórias sobre pessoas, momentos emocionais e frases que façam parecer que somos a empresa retratada na cena.\n");
         sb.append("- Não cite marcas reais de terceiros.\n");
         sb.append("- Termine com um convite direto para pedir orçamento com ").append(request.companyName()).append(".");
         return sb.toString();

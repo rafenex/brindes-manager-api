@@ -62,14 +62,16 @@ public class InstagramPostQuotaService {
         int dailyLimit = resolveDailyLimit();
         int used = (int) usageRepository.countByCompanyIdAndUsageDateAndStatus(
                 companyId, today, InstagramPostGenerationUsage.STATUS_SUCCEEDED);
-        int remaining = Math.max(0, dailyLimit - used);
+        boolean unlimited = dailyLimit <= 0;
+        int remaining = unlimited ? Integer.MAX_VALUE : Math.max(0, dailyLimit - used);
         return new InstagramPostQuotaResponse(
                 dailyLimit,
                 used,
                 remaining,
                 today,
                 nextBrasiliaMidnight(today),
-                false
+                false,
+                unlimited
         );
     }
 
@@ -81,17 +83,19 @@ public class InstagramPostQuotaService {
         LocalDate today = currentBrasiliaDate();
         int dailyLimit = resolveDailyLimit();
         OffsetDateTime now = OffsetDateTime.now(clock.withZone(BRASILIA_ZONE));
-        OffsetDateTime staleCutoff = now.minusMinutes(IN_PROGRESS_STALE_MINUTES);
 
-        long activeOrSucceeded = usageRepository.countActiveOrSucceededForDay(companyId, today, staleCutoff);
-        if (activeOrSucceeded >= dailyLimit) {
-            throw new ResponseStatusException(
-                    HttpStatus.TOO_MANY_REQUESTS,
-                    String.format(
-                            "Limite diário de %d imagens da empresa atingido. O saldo renova à meia-noite (horário de Brasília).",
-                            dailyLimit
-                    )
-            );
+        if (dailyLimit > 0) {
+            OffsetDateTime staleCutoff = now.minusMinutes(IN_PROGRESS_STALE_MINUTES);
+            long activeOrSucceeded = usageRepository.countActiveOrSucceededForDay(companyId, today, staleCutoff);
+            if (activeOrSucceeded >= dailyLimit) {
+                throw new ResponseStatusException(
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        String.format(
+                                "Limite diário de %d imagens da empresa atingido. O saldo renova à meia-noite (horário de Brasília).",
+                                dailyLimit
+                        )
+                );
+            }
         }
 
         InstagramPostGenerationUsage saved = usageRepository.save(InstagramPostGenerationUsage.builder()
@@ -126,7 +130,7 @@ public class InstagramPostQuotaService {
     }
 
     private int resolveDailyLimit() {
-        return properties.getDailyLimit() > 0 ? properties.getDailyLimit() : 3;
+        return Math.max(0, properties.getDailyLimit());
     }
 
     private String truncate(String value, int maxLen) {

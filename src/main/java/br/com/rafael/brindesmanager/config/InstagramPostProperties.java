@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 @Setter
 public class InstagramPostProperties {
 
-    private int dailyLimit = 3;
+    private int dailyLimit = 0;
     private boolean paidGenerationEnabled = false;
     private Cloudflare cloudflare = new Cloudflare();
     private Gemini gemini = new Gemini();

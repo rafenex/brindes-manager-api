@@ -68,8 +68,17 @@ public class InstagramPostService {
 
         ProductEditorService.Product product = productEditorService.read(productId);
         CatalogPhoto selectedPhoto = requireCatalogPhoto(product, request.referenceImageUrl());
-        InstagramPostScenario scenario = scenarioService.requireAvailableForCompany(request.scenarioId(), companyId);
-        String postDetails = normalizeOptional(request.postDetails());
+        InstagramPostScenario scenario = request.scenarioId() != null
+                ? scenarioService.requireAvailableForCompany(request.scenarioId(), companyId)
+                : null;
+        String postDescription = request.effectiveDescription();
+        if (scenario == null && postDescription == null) {
+            throw new BusinessException("Descreva o post antes de gerar.");
+        }
+
+        String scenarioName = scenario != null ? scenario.getName() : "Post personalizado";
+        String scenarioDescription = scenario != null ? scenario.getDescription() : null;
+        boolean isDefaultScenario = scenario != null && scenario.isDefaultScenario();
 
         Long usageId = quotaService.reserveGenerationSlot(companyId, productId, userId);
         InstagramImageGeneratorClient.GeneratedImage generatedImage;
@@ -80,10 +89,10 @@ public class InstagramPostService {
                     product.description(),
                     selectedPhoto.label(),
                     selectedPhoto.url(),
-                    scenario.getName(),
-                    scenario.getDescription(),
-                    scenario.isDefaultScenario(),
-                    postDetails
+                    scenarioName,
+                    scenarioDescription,
+                    isDefaultScenario,
+                    postDescription
             ));
             quotaService.markSucceeded(usageId);
         } catch (InstagramPostProviderException ex) {
@@ -109,10 +118,10 @@ public class InstagramPostService {
                             product.reference(),
                             product.description(),
                             selectedPhoto.label(),
-                            scenario.getName(),
-                            scenario.getDescription(),
-                            scenario.isDefaultScenario(),
-                            postDetails
+                            scenarioName,
+                            scenarioDescription,
+                            isDefaultScenario,
+                            postDescription
                     )
             );
             if (generatedCaption != null && !generatedCaption.isBlank()) {
@@ -135,8 +144,8 @@ public class InstagramPostService {
                 caption,
                 captionGenerated,
                 captionWarning,
-                scenario.getId(),
-                scenario.getName(),
+                scenario != null ? scenario.getId() : null,
+                scenarioName,
                 selectedPhoto.url(),
                 updatedQuota
         );
@@ -149,8 +158,17 @@ public class InstagramPostService {
 
         ProductEditorService.Product product = productEditorService.read(productId);
         CatalogPhoto selectedPhoto = requireCatalogPhoto(product, request.referenceImageUrl());
-        InstagramPostScenario scenario = scenarioService.requireAvailableForCompany(request.scenarioId(), companyId);
-        String postDetails = normalizeOptional(request.postDetails());
+        InstagramPostScenario scenario = request.scenarioId() != null
+                ? scenarioService.requireAvailableForCompany(request.scenarioId(), companyId)
+                : null;
+        String postDescription = request.effectiveDescription();
+        if (scenario == null && postDescription == null) {
+            throw new BusinessException("Descreva o post antes de gerar outra imagem.");
+        }
+
+        String scenarioName = scenario != null ? scenario.getName() : "Post personalizado";
+        String scenarioDescription = scenario != null ? scenario.getDescription() : null;
+        boolean isDefaultScenario = scenario != null && scenario.isDefaultScenario();
 
         Long usageId = quotaService.reserveGenerationSlot(companyId, productId, userId);
         InstagramImageGeneratorClient.GeneratedImage generatedImage;
@@ -161,10 +179,10 @@ public class InstagramPostService {
                     product.description(),
                     selectedPhoto.label(),
                     selectedPhoto.url(),
-                    scenario.getName(),
-                    scenario.getDescription(),
-                    scenario.isDefaultScenario(),
-                    postDetails
+                    scenarioName,
+                    scenarioDescription,
+                    isDefaultScenario,
+                    postDescription
             ));
             quotaService.markSucceeded(usageId);
         } catch (InstagramPostProviderException ex) {
@@ -223,17 +241,20 @@ public class InstagramPostService {
         StoredImageResponse stored = imageStorageService.uploadBytes(companyId, imageBytes, filename);
 
         Long validScenarioId = null;
-        String scenarioSnapshot = request.scenarioName().trim();
+        String scenarioSnapshot = normalizeOptional(request.scenarioName());
         if (request.scenarioId() != null) {
             try {
                 InstagramPostScenario scenario = scenarioService.requireAvailableForCompany(request.scenarioId(), companyId);
                 validScenarioId = scenario.getId();
-                if (scenarioSnapshot.isBlank()) {
+                if (scenarioSnapshot == null) {
                     scenarioSnapshot = scenario.getName();
                 }
             } catch (NotFoundException ignored) {
                 // Cenário pode ter sido removido antes do salvamento; preserva apenas o snapshot
             }
+        }
+        if (scenarioSnapshot == null) {
+            scenarioSnapshot = "Post personalizado";
         }
 
         ProductInstagramPost saved = postRepository.save(ProductInstagramPost.builder()
