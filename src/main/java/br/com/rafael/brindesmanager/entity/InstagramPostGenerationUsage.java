@@ -41,6 +41,27 @@ public class InstagramPostGenerationUsage {
     @Column(name = "provider_error_code", length = 80)
     private String providerErrorCode;
 
+    @Column(name = "provider", length = 40)
+    private String provider;
+
+    @Column(name = "model", length = 80)
+    private String model;
+
+    @Column(name = "input_tokens")
+    private Integer inputTokens;
+
+    @Column(name = "output_tokens")
+    private Integer outputTokens;
+
+    @Column(name = "total_tokens")
+    private Integer totalTokens;
+
+    @Column(name = "input_text_tokens")
+    private Integer inputTextTokens;
+
+    @Column(name = "input_image_tokens")
+    private Integer inputImageTokens;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;
 

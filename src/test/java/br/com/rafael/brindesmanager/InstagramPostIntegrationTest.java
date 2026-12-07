@@ -55,9 +55,11 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
                 .thenAnswer(inv -> "https://pub-test.r2.dev/" + inv.getArgument(0, String.class));
         doNothing().when(objectStorageClient).deleteObject(anyString());
 
-        byte[] sample4x5 = createJpegBytes(800, 1000);
+        byte[] sample4x5 = createJpegBytes(1024, 1280);
+        var sampleUsage = new InstagramImageGeneratorClient.TokenUsage(360, 1120, 1480, 110, 250);
         when(imageGeneratorClient.generate(any()))
-                .thenReturn(new InstagramImageGeneratorClient.GeneratedImage(sample4x5, "image/jpeg", 800, 1000));
+                .thenReturn(new InstagramImageGeneratorClient.GeneratedImage(
+                        sample4x5, "image/jpeg", 1024, 1280, "OPENAI", "gpt-image-2", sampleUsage));
         when(captionGeneratorClient.generateCaption(any()))
                 .thenAnswer(inv -> {
                     var req = inv.getArgument(0, InstagramCaptionGeneratorClient.CaptionGenerationRequest.class);
@@ -118,10 +120,9 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
         assertThat(context.path("catalogPhotos").get(1).path("label").asText()).isEqualTo("Azul");
         assertThat(context.path("scenarios").size()).isGreaterThanOrEqualTo(6);
         assertThat(context.path("quota").path("unlimited").asBoolean()).isTrue();
-        assertThat(context.path("quota").path("paidGenerationEnabled").asBoolean()).isFalse();
 
-        // 3. Geração #1 usando apenas Descreva o post (sem scenarioId) com a ER143B azul: ZERO upload ao R2
-        String postDescription = "Garrafa ER143B azul sobre mesa clara, com chaves e contrato ao lado.";
+        // 3. Geração #1 usando caso de aceite ER143B azul + VILA NIMBO: ZERO upload ao R2 e tokens registrados no banco
+        String postDescription = "Caneta ER143B azul em diagonal sobre um contrato, chaves ao lado e VILA NIMBO legível no corpo, preservando o azul metálico, o clipe cromado e os dois anéis prateados.";
         var gen1Res = call(companyA.user(), HttpMethod.POST,
                 "/api/products/" + productId + "/instagram-posts/generate",
                 Map.of("referenceImageUrl", azulUrl, "postDescription", postDescription),
@@ -131,6 +132,20 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
         assertThat(gen1Res.getBody().path("caption").asText()).contains("DVR Brindes");
         assertThat(gen1Res.getBody().path("quota").path("usedToday").asInt()).isEqualTo(1);
         verify(objectStorageClient, never()).putPublicObject(anyString(), any(), anyString());
+
+        Map<String, Object> usageRow = jdbc.queryForMap("""
+                select provider, model, input_tokens, output_tokens, total_tokens, input_text_tokens, input_image_tokens
+                from instagram_post_generation_usage
+                where company_id = ? and status = 'SUCCEEDED'
+                order by id desc limit 1
+                """, companyA.company());
+        assertThat(usageRow.get("provider")).isEqualTo("OPENAI");
+        assertThat(usageRow.get("model")).isEqualTo("gpt-image-2");
+        assertThat(usageRow.get("input_tokens")).isEqualTo(360);
+        assertThat(usageRow.get("output_tokens")).isEqualTo(1120);
+        assertThat(usageRow.get("total_tokens")).isEqualTo(1480);
+        assertThat(usageRow.get("input_text_tokens")).isEqualTo(110);
+        assertThat(usageRow.get("input_image_tokens")).isEqualTo(250);
 
         String generatedBase64 = gen1Res.getBody().path("imageBase64").asText();
 

@@ -70,7 +70,7 @@ public class InstagramPostQuotaService {
                 remaining,
                 today,
                 nextBrasiliaMidnight(today),
-                false,
+                properties.isPaidGenerationEnabled(),
                 unlimited
         );
     }
@@ -111,9 +111,27 @@ public class InstagramPostQuotaService {
 
     @Transactional(propagation = Propagation.REQUIRES_NEW)
     public void markSucceeded(long usageId) {
+        markSucceeded(usageId, null, null, null);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void markSucceeded(
+            long usageId,
+            String provider,
+            String model,
+            InstagramImageGeneratorClient.TokenUsage tokenUsage) {
         usageRepository.findById(usageId).ifPresent(usage -> {
             usage.setStatus(InstagramPostGenerationUsage.STATUS_SUCCEEDED);
             usage.setProviderErrorCode(null);
+            usage.setProvider(truncate(provider, 40));
+            usage.setModel(truncate(model, 80));
+            if (tokenUsage != null) {
+                usage.setInputTokens(tokenUsage.inputTokens());
+                usage.setOutputTokens(tokenUsage.outputTokens());
+                usage.setTotalTokens(tokenUsage.totalTokens());
+                usage.setInputTextTokens(tokenUsage.inputTextTokens());
+                usage.setInputImageTokens(tokenUsage.inputImageTokens());
+            }
             usage.setCompletedAt(OffsetDateTime.now(clock.withZone(BRASILIA_ZONE)));
             usageRepository.save(usage);
         });
