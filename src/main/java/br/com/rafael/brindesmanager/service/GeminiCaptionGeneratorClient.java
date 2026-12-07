@@ -121,6 +121,11 @@ public class GeminiCaptionGeneratorClient implements InstagramCaptionGeneratorCl
         sb.append("- Comece diretamente pelo produto e pela personalização com a marca do cliente.\n");
         sb.append("- Use o contexto descrito apenas para indicar a aplicação comercial do brinde.\n");
         sb.append("- Evite histórias sobre pessoas, momentos emocionais e frases que façam parecer que somos a empresa retratada na cena.\n");
+        if (request.logoAppliedOnImage()) {
+            sb.append("- A personalização foi aplicada na imagem e pode ser mencionada como visível na arte.\n");
+        } else {
+            sb.append("- Se a descrição mencionar logo, marca ou gravação no item, você pode oferecer a personalização do brinde com a marca do cliente, mas NÃO diga nem dê a entender que o logo ou a gravação aparece aplicado na imagem.\n");
+        }
         sb.append("- Não cite marcas reais de terceiros.\n");
         sb.append("- Termine com um convite direto para pedir orçamento com ").append(request.companyName()).append(".");
         return sb.toString();
