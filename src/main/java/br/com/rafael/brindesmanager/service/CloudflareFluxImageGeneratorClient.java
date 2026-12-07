@@ -257,26 +257,24 @@ public class CloudflareFluxImageGeneratorClient implements InstagramImageGenerat
 
     String buildPrompt(ImageGenerationRequest request) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Fotografia publicitária realista vertical 4:5 para Instagram, com iluminação natural. ");
-        sb.append("O produto da foto de referência selecionada é o brinde entregue e o foco principal absoluto da propaganda: ");
+        sb.append("Foto publicitária realista vertical 4:5 para Instagram centrada no brinde da foto de referência: ");
         sb.append(request.productName());
         if (request.selectedVariantLabel() != null && !request.selectedVariantLabel().isBlank()
                 && !"Galeria principal".equalsIgnoreCase(request.selectedVariantLabel())) {
             sb.append(" (cor/variação: ").append(request.selectedVariantLabel()).append(")");
         }
         sb.append(". ");
-        sb.append("Mostre o produto inteiro, nítido e em primeiro plano, em tamanho suficiente para reconhecer claramente o modelo no feed do Instagram. ");
-        sb.append("Preserve fielmente o formato, a cor, a proporção, o acabamento e todos os detalhes da foto de referência. ");
-        sb.append("Mantenha mãos, dedos, roupas, chaves, embalagens e outros acessórios totalmente fora da frente do produto, sem cobrir nem obstruir nenhuma parte dele. ");
-        sb.append("Use as pessoas e o ambiente apenas para dar contexto natural à entrega do brinde, em plano de apoio com leve profundidade de campo. ");
-        sb.append("Cenário (").append(request.scenarioName()).append("): ").append(request.scenarioDescription()).append(" ");
-        if (request.defaultScenario()) {
-            sb.append("Use uma empresa fictícia discreta na ambientação quando aplicável, sem inserir marcas reais de terceiros nem textos grandes sobrepostos na foto. ");
-        }
+        sb.append("Mostre o produto inteiro, nítido e em escala real, preservando fielmente sua cor, forma e acabamento da foto de referência. ");
+        sb.append("Destaque o brinde pelo enquadramento e pela iluminação natural de estúdio/ambiente. ");
+        sb.append("O brinde deve sempre aparecer personalizado com o nome e/ou logo discreto de uma empresa fictícia coerente com o segmento escolhido, aplicado de forma realista no próprio produto (sem usar marcas reais de terceiros). ");
+        sb.append("Use o segmento escolhido apenas para definir a ambientação e os acessórios de apoio ao redor do produto, sem obstruir nenhuma parte do brinde. ");
+        sb.append("Por padrão, componha a cena sem pessoas e sem mãos (still life / fotografia de produto ambientada). ");
+        sb.append("Segmento e referência de ambientação (").append(request.scenarioName()).append("): ")
+                .append(request.scenarioDescription()).append(" ");
         if (request.postDetails() != null && !request.postDetails().isBlank()) {
             sb.append("Detalhes adicionais para esta imagem: ").append(request.postDetails().trim()).append(". ");
         }
-        sb.append("Composição limpa, elegante e pronta para publicação no Instagram, sem marcas d'água.");
+        sb.append("Composição limpa, elegante e pronta para publicação no Instagram, sem textos sobrepostos na foto e sem marcas d'água.");
         return sb.toString();
     }
 
