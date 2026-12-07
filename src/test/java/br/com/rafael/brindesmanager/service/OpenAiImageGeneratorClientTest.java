@@ -108,6 +108,10 @@ class OpenAiImageGeneratorClientTest {
                 .contains("name=\"quality\"\r\n\r\nmedium")
                 .contains("name=\"n\"\r\n\r\n1")
                 .contains("name=\"image\"; filename=\"product.jpg\"")
+                .contains("preservar formato, propor")
+                .contains("Quando o usu")
+                .contains("fisicamente plaus")
+                .contains("sombra de contato coerente")
                 .contains("Caneta")
                 .contains("ER143B")
                 .contains("VILA NIMBO");
@@ -122,6 +126,35 @@ class OpenAiImageGeneratorClientTest {
         assertThat(result.tokenUsage().totalTokens()).isEqualTo(1480);
         assertThat(result.tokenUsage().inputTextTokens()).isEqualTo(110);
         assertThat(result.tokenUsage().inputImageTokens()).isEqualTo(250);
+    }
+
+    @Test
+    void combinesFixedPhotographyInstructionsWithShortOpenEndedDescriptionForEr143bBlue() {
+        OpenAiImageGeneratorClient client = new OpenAiImageGeneratorClient(new InstagramPostProperties(), new ObjectMapper());
+
+        String shortDescriptionPrompt = client.buildPrompt(new InstagramImageGeneratorClient.ImageGenerationRequest(
+                "Caneta Metálica ER143B",
+                "ER143B",
+                "Caneta metálica azul com clipe cromado e dois anéis prateados.",
+                "Azul",
+                "https://cdn.example.test/er143b-azul.jpg",
+                "Post personalizado",
+                null,
+                false,
+                "Gere uma imagem dessa caneta com gravação de um logo e nome de uma empresa fake"
+        ));
+
+        assertThat(shortDescriptionPrompt)
+                .contains("Gere uma foto publicitária 4:5 (1024x1280) de um brinde personalizado em uma cena realista.")
+                .contains("Use a foto do catálogo como referência para preservar formato, proporções, cor, material e detalhes do produto.")
+                .contains("Aplique a gravação na superfície do produto, com escala, perspectiva e acabamento compatíveis com o material.")
+                .contains("Quando o usuário pedir uma marca fictícia, crie uma.")
+                .contains("Posicione o produto de modo fisicamente plausível, com apoio ou sustentação compatível com a cena.")
+                .contains("Para uma caneta sobre uma mesa, por exemplo, mostre o corpo apoiado e uma sombra de contato coerente.")
+                .contains("Quando o usuário indicar uma cena, siga essa direção.")
+                .contains("Quando deixar o cenário em aberto, escolha um contexto de uso natural que valorize o produto e deixe a gravação legível.")
+                .contains("Caneta Metálica ER143B (referência ER143B) - cor/variação: Azul")
+                .contains("Gere uma imagem dessa caneta com gravação de um logo e nome de uma empresa fake");
     }
 
     @Test

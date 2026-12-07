@@ -152,9 +152,16 @@ public class OpenAiImageGeneratorClient implements InstagramImageGeneratorClient
 
     String buildPrompt(ImageGenerationRequest request) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Crie uma fotografia publicitária realista vertical 4:5 (1024x1280) pronta para Instagram, em uma única cena completa. ");
-        sb.append("Preserve fielmente a aparência real do produto da foto de referência enviada (mesma cor, acabamento, detalhes metálicos/cromados, formato e proporções): ");
-        sb.append(request.productName());
+        sb.append("Gere uma foto publicitária 4:5 (1024x1280) de um brinde personalizado em uma cena realista. ")
+                .append("Use a foto do catálogo como referência para preservar formato, proporções, cor, material e detalhes do produto.\n");
+        sb.append("Aplique a gravação na superfície do produto, com escala, perspectiva e acabamento compatíveis com o material. ")
+                .append("Respeite o texto e a marca informados. Quando o usuário pedir uma marca fictícia, crie uma.\n");
+        sb.append("Posicione o produto de modo fisicamente plausível, com apoio ou sustentação compatível com a cena. ")
+                .append("Para uma caneta sobre uma mesa, por exemplo, mostre o corpo apoiado e uma sombra de contato coerente.\n");
+        sb.append("Quando o usuário indicar uma cena, siga essa direção. ")
+                .append("Quando deixar o cenário em aberto, escolha um contexto de uso natural que valorize o produto e deixe a gravação legível.\n\n");
+
+        sb.append("Produto selecionado: ").append(request.productName());
         if (request.productReference() != null && !request.productReference().isBlank()) {
             sb.append(" (referência ").append(request.productReference().trim()).append(")");
         }
@@ -162,14 +169,13 @@ public class OpenAiImageGeneratorClient implements InstagramImageGeneratorClient
                 && !"Galeria principal".equalsIgnoreCase(request.selectedVariantLabel())) {
             sb.append(" - cor/variação: ").append(request.selectedVariantLabel().trim());
         }
-        sb.append(". ");
-        sb.append("O produto deve aparecer inteiro, nítido e em destaque natural na cena. ");
+        sb.append(".\n");
+
         String sceneDescription = resolveSceneDescription(request);
         if (sceneDescription != null) {
-            sb.append("Siga exatamente a cena e a personalização solicitadas: ").append(sceneDescription).append(". ");
+            sb.append("Descrição do usuário: ").append(sceneDescription).append("\n");
         }
-        sb.append("Aplique eventual gravação, nome ou logo pedido de forma nítida, legível e realista sobre o próprio produto. ");
-        sb.append("Iluminação natural, composição elegante e limpa, sem marcas d'água nem textos promocionais sobrepostos fora do produto.");
+        sb.append("Composição limpa, iluminação natural e pronta para Instagram, sem marcas d'água nem textos promocionais sobrepostos fora do produto.");
         return sb.toString();
     }
 
