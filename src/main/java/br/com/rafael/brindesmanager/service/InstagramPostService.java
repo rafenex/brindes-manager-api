@@ -127,7 +127,7 @@ public class InstagramPostService {
                             scenarioDescription,
                             isDefaultScenario,
                             postDescription,
-                            true
+                            false
                     )
             );
             if (generatedCaption != null && !generatedCaption.isBlank()) {
