@@ -255,15 +255,20 @@ public class CloudflareFluxImageGeneratorClient implements InstagramImageGenerat
                 || lower.contains("payment");
     }
 
-    private String buildPrompt(ImageGenerationRequest request) {
+    String buildPrompt(ImageGenerationRequest request) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Fotografia publicitária realista vertical 4:5 para Instagram, com iluminação natural e foco nítido no produto de brinde exatamente fiel à imagem de referência (mesmo formato, cor, proporção e acabamento). ");
-        sb.append("Produto: ").append(request.productName());
+        sb.append("Fotografia publicitária realista vertical 4:5 para Instagram, com iluminação natural. ");
+        sb.append("O produto da foto de referência selecionada é o brinde entregue e o foco principal absoluto da propaganda: ");
+        sb.append(request.productName());
         if (request.selectedVariantLabel() != null && !request.selectedVariantLabel().isBlank()
                 && !"Galeria principal".equalsIgnoreCase(request.selectedVariantLabel())) {
             sb.append(" (cor/variação: ").append(request.selectedVariantLabel()).append(")");
         }
         sb.append(". ");
+        sb.append("Mostre o produto inteiro, nítido e em primeiro plano, em tamanho suficiente para reconhecer claramente o modelo no feed do Instagram. ");
+        sb.append("Preserve fielmente o formato, a cor, a proporção, o acabamento e todos os detalhes da foto de referência. ");
+        sb.append("Mantenha mãos, dedos, roupas, chaves, embalagens e outros acessórios totalmente fora da frente do produto, sem cobrir nem obstruir nenhuma parte dele. ");
+        sb.append("Use as pessoas e o ambiente apenas para dar contexto natural à entrega do brinde, em plano de apoio com leve profundidade de campo. ");
         sb.append("Cenário (").append(request.scenarioName()).append("): ").append(request.scenarioDescription()).append(" ");
         if (request.defaultScenario()) {
             sb.append("Use uma empresa fictícia discreta na ambientação quando aplicável, sem inserir marcas reais de terceiros nem textos grandes sobrepostos na foto. ");
