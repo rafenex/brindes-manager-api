@@ -88,7 +88,11 @@ class GeminiCaptionGeneratorClientTest {
                 .contains("Azul")
                 .contains("Imobiliária · Entrega de chaves")
                 .contains("DVR Brindes")
-                .contains("Destacar gravação a laser elegante.");
+                .contains("Destacar gravação a laser elegante.")
+                .contains("máximo 300 caracteres")
+                .contains("voz da empresa de brindes")
+                .contains("Comece diretamente pelo produto e pela personalização")
+                .contains("Evite histórias sobre pessoas, momentos emocionais");
         assertThat(caption)
                 .contains("caneta metálica personalizada")
                 .contains("DVR Brindes");

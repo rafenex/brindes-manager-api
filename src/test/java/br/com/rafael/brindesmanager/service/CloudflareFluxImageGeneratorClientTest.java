@@ -26,14 +26,13 @@ class CloudflareFluxImageGeneratorClientTest {
         ));
 
         assertThat(defaultPrompt)
-                .contains("brinde entregue e o foco principal absoluto da propaganda")
+                .contains("Foto publicitária realista vertical 4:5 para Instagram centrada no brinde da foto de referência")
                 .contains("Garrafa Térmica ER143B (cor/variação: Rosa)")
-                .contains("produto inteiro, nítido e em primeiro plano")
-                .contains("reconhecer claramente o modelo no feed")
-                .contains("Preserve fielmente o formato, a cor, a proporção, o acabamento e todos os detalhes da foto de referência")
-                .contains("fora da frente do produto, sem cobrir nem obstruir")
-                .contains("pessoas e o ambiente apenas para dar contexto natural à entrega")
-                .contains("empresa fictícia discreta")
+                .contains("produto inteiro, nítido e em escala real, preservando fielmente sua cor, forma e acabamento")
+                .contains("Destaque o brinde pelo enquadramento e pela iluminação")
+                .contains("personalizado com o nome e/ou logo discreto de uma empresa fictícia")
+                .contains("Use o segmento escolhido apenas para definir a ambientação e os acessórios")
+                .contains("Por padrão, componha a cena sem pessoas e sem mãos")
                 .contains("Iluminação suave da manhã");
 
         String customPrompt = client.buildPrompt(new InstagramImageGeneratorClient.ImageGenerationRequest(
@@ -49,11 +48,10 @@ class CloudflareFluxImageGeneratorClientTest {
         ));
 
         assertThat(customPrompt)
-                .contains("brinde entregue e o foco principal absoluto da propaganda")
+                .contains("Foto publicitária realista vertical 4:5 para Instagram centrada no brinde da foto de referência")
                 .contains("Caneta Metálica Executiva.")
-                .contains("produto inteiro, nítido e em primeiro plano")
-                .contains("fora da frente do produto, sem cobrir nem obstruir")
-                .contains("pessoas e o ambiente apenas para dar contexto natural à entrega")
-                .doesNotContain("empresa fictícia discreta");
+                .contains("produto inteiro, nítido e em escala real")
+                .contains("personalizado com o nome e/ou logo discreto de uma empresa fictícia")
+                .contains("Por padrão, componha a cena sem pessoas e sem mãos");
     }
 }
