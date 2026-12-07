@@ -16,10 +16,25 @@ public interface InstagramImageGeneratorClient {
             String postDetails
     ) {}
 
+    record TokenUsage(
+            Integer inputTokens,
+            Integer outputTokens,
+            Integer totalTokens,
+            Integer inputTextTokens,
+            Integer inputImageTokens
+    ) {}
+
     record GeneratedImage(
             byte[] bytes,
             String contentType,
             int width,
-            int height
-    ) {}
+            int height,
+            String provider,
+            String model,
+            TokenUsage tokenUsage
+    ) {
+        public GeneratedImage(byte[] bytes, String contentType, int width, int height) {
+            this(bytes, contentType, width, height, "OPENAI", "gpt-image-2", null);
+        }
+    }
 }

@@ -12,18 +12,19 @@ import org.springframework.stereotype.Component;
 public class InstagramPostProperties {
 
     private int dailyLimit = 0;
-    private boolean paidGenerationEnabled = false;
-    private Cloudflare cloudflare = new Cloudflare();
+    private boolean paidGenerationEnabled = true;
+    private OpenAi openai = new OpenAi();
     private Gemini gemini = new Gemini();
 
     @Getter
     @Setter
-    public static class Cloudflare {
-        private String accountId = "";
-        private String apiToken = "";
-        private String model = "@cf/black-forest-labs/flux-2-klein-4b";
-        private String baseUrl = "https://api.cloudflare.com/client/v4";
-        private int timeoutSeconds = 60;
+    public static class OpenAi {
+        private String apiKey = "";
+        private String model = "gpt-image-2";
+        private String size = "1024x1280";
+        private String quality = "medium";
+        private String baseUrl = "https://api.openai.com/v1";
+        private int timeoutSeconds = 120;
     }
 
     @Getter

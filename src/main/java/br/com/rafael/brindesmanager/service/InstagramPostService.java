@@ -94,7 +94,12 @@ public class InstagramPostService {
                     isDefaultScenario,
                     postDescription
             ));
-            quotaService.markSucceeded(usageId);
+            quotaService.markSucceeded(
+                    usageId,
+                    generatedImage.provider(),
+                    generatedImage.model(),
+                    generatedImage.tokenUsage()
+            );
         } catch (InstagramPostProviderException ex) {
             quotaService.markFailed(usageId, ex.getErrorCode());
             throw ex;
@@ -121,7 +126,8 @@ public class InstagramPostService {
                             scenarioName,
                             scenarioDescription,
                             isDefaultScenario,
-                            postDescription
+                            postDescription,
+                            true
                     )
             );
             if (generatedCaption != null && !generatedCaption.isBlank()) {
@@ -184,7 +190,12 @@ public class InstagramPostService {
                     isDefaultScenario,
                     postDescription
             ));
-            quotaService.markSucceeded(usageId);
+            quotaService.markSucceeded(
+                    usageId,
+                    generatedImage.provider(),
+                    generatedImage.model(),
+                    generatedImage.tokenUsage()
+            );
         } catch (InstagramPostProviderException ex) {
             quotaService.markFailed(usageId, ex.getErrorCode());
             throw ex;
