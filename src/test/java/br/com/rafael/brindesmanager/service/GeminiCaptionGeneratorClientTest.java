@@ -91,7 +91,8 @@ class GeminiCaptionGeneratorClientTest {
                 .contains("máximo 300 caracteres")
                 .contains("voz da empresa de brindes")
                 .contains("Comece diretamente pelo produto e pela personalização")
-                .contains("Evite histórias sobre pessoas, momentos emocionais");
+                .contains("Evite histórias sobre pessoas, momentos emocionais")
+                .contains("NÃO diga nem dê a entender que o logo ou a gravação aparece aplicado na imagem");
         assertThat(caption)
                 .contains("caneta metálica personalizada")
                 .contains("DVR Brindes");

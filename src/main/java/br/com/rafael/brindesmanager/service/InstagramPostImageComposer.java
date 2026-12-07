@@ -8,25 +8,35 @@ import javax.imageio.ImageWriteParam;
 import javax.imageio.ImageWriter;
 import javax.imageio.stream.MemoryCacheImageOutputStream;
 import java.awt.*;
-import java.awt.geom.Point2D;
+import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.util.ArrayDeque;
 import java.util.Iterator;
 
 /**
- * Monta a arte final vertical 4:5 (1024x1280) compondo a foto real selecionada do catálogo
- * sobre o fundo gerado, preservando integralmente a cor, o formato e as proporções do produto.
+ * Monta a arte final vertical 4:5 (1024x1280) em duas áreas separadas:
+ * - Área superior (ambientação): exibe o fundo gerado a partir da descrição do post.
+ * - Área inferior (produto): exibe a foto real selecionada no catálogo em painel próprio,
+ *   preservando integralmente a cor, o formato e as proporções do produto sem distorção.
  */
 @Component
 public class InstagramPostImageComposer {
 
     public static final int CANVAS_WIDTH = 1024;
     public static final int CANVAS_HEIGHT = 1280;
-    private static final int MAX_PRODUCT_WIDTH = 680;
-    private static final int MAX_PRODUCT_HEIGHT = 740;
+
+    // Área superior: ambientação gerada (sem sobreposição do produto)
+    public static final int AMBIENT_AREA_HEIGHT = 660;
+
+    // Área inferior: painel próprio para a foto real do catálogo
+    public static final int PRODUCT_PANEL_MARGIN_X = 40;
+    public static final int PRODUCT_PANEL_Y = AMBIENT_AREA_HEIGHT + 36;
+    public static final int PRODUCT_PANEL_WIDTH = CANVAS_WIDTH - (PRODUCT_PANEL_MARGIN_X * 2);
+    public static final int PRODUCT_PANEL_HEIGHT = CANVAS_HEIGHT - PRODUCT_PANEL_Y - 40;
+    private static final int PRODUCT_INNER_PADDING = 36;
+    private static final int PANEL_CORNER_RADIUS = 28;
 
     public ComposedImage compose(byte[] backgroundBytes, byte[] productPhotoBytes) {
         BufferedImage background = readImage(backgroundBytes, "Não foi possível decodificar o fundo gerado.");
@@ -36,32 +46,73 @@ public class InstagramPostImageComposer {
         Graphics2D g = canvas.createGraphics();
         try {
             applyHighQualityHints(g);
-            drawCover(g, background, CANVAS_WIDTH, CANVAS_HEIGHT);
 
-            BufferedImage productCutout = prepareProductCutout(productRaw);
-            Rectangle bounds = findVisibleBounds(productCutout);
-            BufferedImage cropped = productCutout.getSubimage(bounds.x, bounds.y, bounds.width, bounds.height);
+            // 1. Base neutra clara para a área própria do produto
+            g.setColor(new Color(248, 250, 252)); // #F8FAFC
+            g.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
-            // Escala estritamente proporcional preservando formato e proporções reais do produto
+            // 2. Área superior separada: ambientação gerada em cover mantendo proporção
+            Shape prevClip = g.getClip();
+            g.setClip(0, 0, CANVAS_WIDTH, AMBIENT_AREA_HEIGHT);
+            drawCover(g, background, CANVAS_WIDTH, AMBIENT_AREA_HEIGHT);
+            g.setClip(prevClip);
+
+            // Linha divisória sutil separando ambientação e área do produto
+            g.setColor(new Color(226, 232, 240)); // #E2E8F0
+            g.fillRect(0, AMBIENT_AREA_HEIGHT, CANVAS_WIDTH, 2);
+
+            // 3. Painel próprio do produto com sombra suave e cantos arredondados
+            drawProductCard(g);
+
+            // 4. Foto real do catálogo em escala estritamente proporcional (contain) dentro da área útil
+            int maxW = PRODUCT_PANEL_WIDTH - (PRODUCT_INNER_PADDING * 2);
+            int maxH = PRODUCT_PANEL_HEIGHT - (PRODUCT_INNER_PADDING * 2);
             double scale = Math.min(
-                    (double) MAX_PRODUCT_WIDTH / cropped.getWidth(),
-                    (double) MAX_PRODUCT_HEIGHT / cropped.getHeight()
+                    (double) maxW / productRaw.getWidth(),
+                    (double) maxH / productRaw.getHeight()
             );
-            int drawW = Math.max(1, (int) Math.round(cropped.getWidth() * scale));
-            int drawH = Math.max(1, (int) Math.round(cropped.getHeight() * scale));
+            int drawW = Math.max(1, (int) Math.round(productRaw.getWidth() * scale));
+            int drawH = Math.max(1, (int) Math.round(productRaw.getHeight() * scale));
 
-            int drawX = (CANVAS_WIDTH - drawW) / 2;
-            int idealY = (int) Math.round(CANVAS_HEIGHT * 0.56 - drawH * 0.5);
-            int drawY = Math.max(140, Math.min(CANVAS_HEIGHT - drawH - 110, idealY));
+            int drawX = PRODUCT_PANEL_MARGIN_X + (PRODUCT_PANEL_WIDTH - drawW) / 2;
+            int drawY = PRODUCT_PANEL_Y + (PRODUCT_PANEL_HEIGHT - drawH) / 2;
 
-            drawContactShadow(g, drawX, drawY, drawW, drawH);
-            g.drawImage(cropped, drawX, drawY, drawW, drawH, null);
+            g.drawImage(productRaw, drawX, drawY, drawW, drawH, null);
         } finally {
             g.dispose();
         }
 
         byte[] jpegBytes = encodeJpeg(canvas, 0.92f);
         return new ComposedImage(jpegBytes, "image/jpeg", CANVAS_WIDTH, CANVAS_HEIGHT);
+    }
+
+    private void drawProductCard(Graphics2D g) {
+        // Sombra suave sob o painel do produto
+        g.setColor(new Color(15, 23, 42, 18));
+        g.fill(new RoundRectangle2D.Double(
+                PRODUCT_PANEL_MARGIN_X + 2,
+                PRODUCT_PANEL_Y + 6,
+                PRODUCT_PANEL_WIDTH,
+                PRODUCT_PANEL_HEIGHT,
+                PANEL_CORNER_RADIUS,
+                PANEL_CORNER_RADIUS
+        ));
+
+        // Cartão branco limpo para destacar a foto real do catálogo
+        RoundRectangle2D card = new RoundRectangle2D.Double(
+                PRODUCT_PANEL_MARGIN_X,
+                PRODUCT_PANEL_Y,
+                PRODUCT_PANEL_WIDTH,
+                PRODUCT_PANEL_HEIGHT,
+                PANEL_CORNER_RADIUS,
+                PANEL_CORNER_RADIUS
+        );
+        g.setColor(Color.WHITE);
+        g.fill(card);
+
+        g.setColor(new Color(226, 232, 240));
+        g.setStroke(new BasicStroke(2f));
+        g.draw(card);
     }
 
     private BufferedImage readImage(byte[] bytes, String errorMessage) {
@@ -99,210 +150,6 @@ public class InstagramPostImageComposer {
             cropY = (src.getHeight() - cropH) / 2;
         }
         g.drawImage(src, 0, 0, targetW, targetH, cropX, cropY, cropX + cropW, cropY + cropH, null);
-    }
-
-    /**
-     * Se a foto do catálogo já tiver transparência nas bordas, preserva-a.
-     * Caso contrário, se possuir fundo claro uniforme conectado às bordas (típico de foto de catálogo),
-     * remove apenas o fundo conectado às bordas preservando 100% do produto interno.
-     */
-    BufferedImage prepareProductCutout(BufferedImage src) {
-        int w = src.getWidth();
-        int h = src.getHeight();
-        BufferedImage argb = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
-        Graphics2D g = argb.createGraphics();
-        try {
-            g.drawImage(src, 0, 0, null);
-        } finally {
-            g.dispose();
-        }
-
-        if (hasCornerTransparency(argb)) {
-            return argb;
-        }
-
-        int[] corners = {
-                argb.getRGB(0, 0),
-                argb.getRGB(w - 1, 0),
-                argb.getRGB(0, h - 1),
-                argb.getRGB(w - 1, h - 1)
-        };
-        int bgR = 0, bgG = 0, bgB = 0;
-        for (int c : corners) {
-            bgR += (c >> 16) & 0xFF;
-            bgG += (c >> 8) & 0xFF;
-            bgB += c & 0xFF;
-        }
-        bgR /= 4;
-        bgG /= 4;
-        bgB /= 4;
-
-        // Aplica recorte automático apenas se as bordas forem um fundo claro e uniforme (estúdio/catálogo)
-        if (!isUniformLightBackground(corners, bgR, bgG, bgB)) {
-            return argb;
-        }
-
-        boolean[] visited = new boolean[w * h];
-        ArrayDeque<Integer> queue = new ArrayDeque<>();
-        int hardThreshold = 34;
-        int softThreshold = 58;
-
-        for (int x = 0; x < w; x++) {
-            enqueueIfNearBg(argb, x, 0, w, bgR, bgG, bgB, hardThreshold, visited, queue);
-            enqueueIfNearBg(argb, x, h - 1, w, bgR, bgG, bgB, hardThreshold, visited, queue);
-        }
-        for (int y = 0; y < h; y++) {
-            enqueueIfNearBg(argb, 0, y, w, bgR, bgG, bgB, hardThreshold, visited, queue);
-            enqueueIfNearBg(argb, w - 1, y, w, bgR, bgG, bgB, hardThreshold, visited, queue);
-        }
-
-        int removedCount = 0;
-        int[] dx = {1, -1, 0, 0};
-        int[] dy = {0, 0, 1, -1};
-
-        while (!queue.isEmpty()) {
-            int idx = queue.poll();
-            int x = idx % w;
-            int y = idx / w;
-            int rgb = argb.getRGB(x, y);
-            argb.setRGB(x, y, rgb & 0x00FFFFFF);
-            removedCount++;
-
-            for (int d = 0; d < 4; d++) {
-                int nx = x + dx[d];
-                int ny = y + dy[d];
-                if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
-                int nIdx = ny * w + nx;
-                if (visited[nIdx]) continue;
-                double dist = colorDistance(argb.getRGB(nx, ny), bgR, bgG, bgB);
-                if (dist <= hardThreshold) {
-                    visited[nIdx] = true;
-                    queue.add(nIdx);
-                } else if (dist <= softThreshold) {
-                    // Suavização anti-aliasing de 1px na fronteira do produto
-                    visited[nIdx] = true;
-                    int nRgb = argb.getRGB(nx, ny);
-                    int alpha = (int) Math.round(255.0 * (dist - hardThreshold) / (softThreshold - hardThreshold));
-                    alpha = Math.max(0, Math.min(255, alpha));
-                    argb.setRGB(nx, ny, (alpha << 24) | (nRgb & 0x00FFFFFF));
-                }
-            }
-        }
-
-        // Proteção: se quase toda a imagem fosse removida (ex.: produto totalmente branco sem contraste), mantém original
-        if (removedCount > (long) w * h * 97 / 100) {
-            BufferedImage fallback = new BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB);
-            Graphics2D fg = fallback.createGraphics();
-            try {
-                fg.drawImage(src, 0, 0, null);
-            } finally {
-                fg.dispose();
-            }
-            return fallback;
-        }
-        return argb;
-    }
-
-    private boolean hasCornerTransparency(BufferedImage img) {
-        int w = img.getWidth();
-        int h = img.getHeight();
-        int transparentCorners = 0;
-        int[] corners = {
-                img.getRGB(0, 0),
-                img.getRGB(w - 1, 0),
-                img.getRGB(0, h - 1),
-                img.getRGB(w - 1, h - 1)
-        };
-        for (int c : corners) {
-            int alpha = (c >>> 24) & 0xFF;
-            if (alpha < 240) {
-                transparentCorners++;
-            }
-        }
-        return transparentCorners >= 2;
-    }
-
-    private boolean isUniformLightBackground(int[] corners, int bgR, int bgG, int bgB) {
-        if (bgR < 215 || bgG < 215 || bgB < 215) {
-            return false;
-        }
-        for (int c : corners) {
-            if (colorDistance(c, bgR, bgG, bgB) > 28) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private void enqueueIfNearBg(BufferedImage img, int x, int y, int w, int bgR, int bgG, int bgB,
-                                 int threshold, boolean[] visited, ArrayDeque<Integer> queue) {
-        int idx = y * w + x;
-        if (visited[idx]) return;
-        if (colorDistance(img.getRGB(x, y), bgR, bgG, bgB) <= threshold) {
-            visited[idx] = true;
-            queue.add(idx);
-        }
-    }
-
-    private double colorDistance(int rgb, int r2, int g2, int b2) {
-        int dr = ((rgb >> 16) & 0xFF) - r2;
-        int dg = ((rgb >> 8) & 0xFF) - g2;
-        int db = (rgb & 0xFF) - b2;
-        return Math.sqrt(dr * dr + dg * dg + db * db);
-    }
-
-    private Rectangle findVisibleBounds(BufferedImage img) {
-        int w = img.getWidth();
-        int h = img.getHeight();
-        int minX = w, minY = h, maxX = -1, maxY = -1;
-        for (int y = 0; y < h; y++) {
-            for (int x = 0; x < w; x++) {
-                int alpha = (img.getRGB(x, y) >>> 24) & 0xFF;
-                if (alpha > 15) {
-                    if (x < minX) minX = x;
-                    if (y < minY) minY = y;
-                    if (x > maxX) maxX = x;
-                    if (y > maxY) maxY = y;
-                }
-            }
-        }
-        if (maxX < minX || maxY < minY) {
-            return new Rectangle(0, 0, w, h);
-        }
-        int pad = 2;
-        minX = Math.max(0, minX - pad);
-        minY = Math.max(0, minY - pad);
-        maxX = Math.min(w - 1, maxX + pad);
-        maxY = Math.min(h - 1, maxY + pad);
-        return new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
-    }
-
-    private void drawContactShadow(Graphics2D g, int drawX, int drawY, int drawW, int drawH) {
-        int shadowW = Math.max(40, (int) Math.round(drawW * 0.78));
-        int shadowH = Math.max(18, (int) Math.round(drawH * 0.08));
-        int cx = drawX + drawW / 2;
-        int cy = drawY + drawH - Math.max(4, shadowH / 4);
-
-        Graphics2D sg = (Graphics2D) g.create();
-        try {
-            sg.translate(cx, cy);
-            sg.scale(1.0, (double) shadowH / shadowW);
-            float radius = shadowW / 2.0f;
-            RadialGradientPaint paint = new RadialGradientPaint(
-                    new Point2D.Float(0, 0),
-                    radius,
-                    new float[]{0.0f, 0.55f, 1.0f},
-                    new Color[]{
-                            new Color(15, 23, 42, 75),
-                            new Color(15, 23, 42, 32),
-                            new Color(15, 23, 42, 0)
-                    }
-            );
-            sg.setPaint(paint);
-            sg.fillOval((int) -radius, (int) -radius, shadowW, shadowW);
-        } finally {
-            sg.dispose();
-        }
     }
 
     private void applyHighQualityHints(Graphics2D g) {

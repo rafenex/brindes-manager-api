@@ -13,6 +13,31 @@ public interface InstagramCaptionGeneratorClient {
             String scenarioName,
             String scenarioDescription,
             boolean defaultScenario,
-            String postDetails
-    ) {}
+            String postDetails,
+            boolean logoAppliedOnImage
+    ) {
+        public CaptionGenerationRequest(
+                String companyName,
+                String productName,
+                String productReference,
+                String productDescription,
+                String selectedVariantLabel,
+                String scenarioName,
+                String scenarioDescription,
+                boolean defaultScenario,
+                String postDetails) {
+            this(
+                    companyName,
+                    productName,
+                    productReference,
+                    productDescription,
+                    selectedVariantLabel,
+                    scenarioName,
+                    scenarioDescription,
+                    defaultScenario,
+                    postDetails,
+                    false
+            );
+        }
+    }
 }
