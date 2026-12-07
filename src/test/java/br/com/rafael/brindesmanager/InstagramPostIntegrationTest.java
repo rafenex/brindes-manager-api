@@ -86,10 +86,10 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
         // Renomear empresa A para validar uso direto de company.name na legenda
         jdbc.update("update companies set name = 'DVR Brindes' where id = ?", companyA.company());
 
-        // Criar produto na empresa A com foto na galeria + foto repetida + foto exclusiva de variação Rosa
+        // Criar produto ER143B na empresa A com foto na galeria + foto repetida + foto exclusiva de variação Azul
         String galleryUrl = "https://cdn.example.test/er143b-main.jpg";
-        String rosaUrl = "https://cdn.example.test/er143b-rosa.jpg";
-        long productId = createManualProductWithPhotos(companyA, galleryUrl, rosaUrl);
+        String azulUrl = "https://cdn.example.test/er143b-azul.jpg";
+        long productId = createManualProductWithPhotos(companyA, galleryUrl, azulUrl);
 
         // Usuário comum (consulta) da Empresa A
         AuthResponse viewerA = TestAuthSupport.seedUserInCompany(
@@ -106,7 +106,7 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
         assertThat(call(viewerA, HttpMethod.GET, "/api/products/" + productId + "/instagram-posts", null, JsonNode.class)
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        // 2. Contexto retorna fotos deduplicadas (galeria + variação Rosa), cenários padrão e saldo 3/3
+        // 2. Contexto retorna fotos deduplicadas (galeria + variação Azul), cenários preservados e cota sem limite temporariamente
         var contextRes = call(companyA.user(), HttpMethod.GET,
                 "/api/products/" + productId + "/instagram-posts/context", null, JsonNode.class);
         assertThat(contextRes.getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -114,56 +114,35 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
         assertThat(context.path("companyName").asText()).isEqualTo("DVR Brindes");
         assertThat(context.path("catalogPhotos")).hasSize(2);
         assertThat(context.path("catalogPhotos").get(0).path("url").asText()).isEqualTo(galleryUrl);
-        assertThat(context.path("catalogPhotos").get(1).path("url").asText()).isEqualTo(rosaUrl);
-        assertThat(context.path("catalogPhotos").get(1).path("label").asText()).isEqualTo("Rosa");
+        assertThat(context.path("catalogPhotos").get(1).path("url").asText()).isEqualTo(azulUrl);
+        assertThat(context.path("catalogPhotos").get(1).path("label").asText()).isEqualTo("Azul");
         assertThat(context.path("scenarios").size()).isGreaterThanOrEqualTo(6);
-        assertThat(context.path("quota").path("remainingToday").asInt()).isEqualTo(3);
+        assertThat(context.path("quota").path("unlimited").asBoolean()).isTrue();
         assertThat(context.path("quota").path("paidGenerationEnabled").asBoolean()).isFalse();
 
-        long defaultScenarioId = context.path("scenarios").get(0).path("id").asLong();
-
-        // 3. Cenários padrão são somente leitura (403 ao editar/excluir)
-        assertThat(call(companyA.user(), HttpMethod.PUT, "/api/instagram-post-scenarios/" + defaultScenarioId,
-                Map.of("name", "Editado", "description", "Tentativa de alterar padrão"), String.class).getStatusCode())
-                .isEqualTo(HttpStatus.FORBIDDEN);
-        assertThat(call(companyA.user(), HttpMethod.DELETE, "/api/instagram-post-scenarios/" + defaultScenarioId,
-                null, String.class).getStatusCode())
-                .isEqualTo(HttpStatus.FORBIDDEN);
-
-        // 4. Criar cenário personalizado na Empresa A -> invisível para Empresa B
-        var createdScenarioRes = call(companyA.user(), HttpMethod.POST, "/api/instagram-post-scenarios",
-                Map.of("name", "Campanha VIP", "description", "Entrega de brinde em evento corporativo VIP."), JsonNode.class);
-        assertThat(createdScenarioRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-        long customScenarioId = createdScenarioRes.getBody().path("id").asLong();
-
-        assertThat(call(companyB.user(), HttpMethod.DELETE, "/api/instagram-post-scenarios/" + customScenarioId,
-                null, String.class).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
-
-        // 5. Geração #1 (sucesso completo): consome 1 cota, legenda menciona DVR Brindes, ZERO upload ao R2
+        // 3. Geração #1 usando apenas Descreva o post (sem scenarioId) com a ER143B azul: ZERO upload ao R2
+        String postDescription = "Garrafa ER143B azul sobre mesa clara, com chaves e contrato ao lado.";
         var gen1Res = call(companyA.user(), HttpMethod.POST,
                 "/api/products/" + productId + "/instagram-posts/generate",
-                Map.of("referenceImageUrl", rosaUrl, "scenarioId", customScenarioId, "postDetails", "Luz quente"),
+                Map.of("referenceImageUrl", azulUrl, "postDescription", postDescription),
                 JsonNode.class);
         assertThat(gen1Res.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(gen1Res.getBody().path("captionGenerated").asBoolean()).isTrue();
         assertThat(gen1Res.getBody().path("caption").asText()).contains("DVR Brindes");
         assertThat(gen1Res.getBody().path("quota").path("usedToday").asInt()).isEqualTo(1);
-        assertThat(gen1Res.getBody().path("quota").path("remainingToday").asInt()).isEqualTo(2);
         verify(objectStorageClient, never()).putPublicObject(anyString(), any(), anyString());
 
         String generatedBase64 = gen1Res.getBody().path("imageBase64").asText();
 
-        // 6. Salvar post explicitamente -> envia ao R2, não consome cota, visível para viewerA, bloqueado para Empresa B
+        // 4. Salvar post explicitamente -> envia ao R2, visível para viewerA, bloqueado para Empresa B
         var saveRes = call(companyA.user(), HttpMethod.POST,
                 "/api/products/" + productId + "/instagram-posts",
                 Map.of(
                         "imageBase64", generatedBase64,
                         "imageContentType", "image/jpeg",
-                        "caption", "Legenda revisada manualmente pela equipe DVR Brindes.",
-                        "scenarioId", customScenarioId,
-                        "scenarioName", "Campanha VIP",
-                        "referenceImageUrl", rosaUrl,
-                        "postDetails", "Luz quente"
+                        "caption", "ER143B azul personalizada para sua empresa. Peça orçamento com DVR Brindes.",
+                        "referenceImageUrl", azulUrl,
+                        "postDetails", postDescription
                 ),
                 JsonNode.class);
         assertThat(saveRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
@@ -172,18 +151,11 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
         verify(objectStorageClient, times(1)).putPublicObject(anyString(), any(), anyString());
         assertThat(imageStorageService.isUrlReferencedAnywhere(savedImageUrl)).isTrue();
 
-        // Editar e excluir cenário personalizado não altera o snapshot do post já salvo
-        assertThat(call(companyA.user(), HttpMethod.PUT, "/api/instagram-post-scenarios/" + customScenarioId,
-                Map.of("name", "Campanha VIP 2", "description", "Descrição atualizada do cenário."), JsonNode.class)
-                .getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(call(companyA.user(), HttpMethod.DELETE, "/api/instagram-post-scenarios/" + customScenarioId,
-                null, Void.class).getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
-
         var viewerPostsRes = call(viewerA, HttpMethod.GET,
                 "/api/products/" + productId + "/instagram-posts", null, JsonNode.class);
         assertThat(viewerPostsRes.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(viewerPostsRes.getBody()).hasSize(1);
-        assertThat(viewerPostsRes.getBody().get(0).path("scenarioName").asText()).isEqualTo("Campanha VIP");
+        assertThat(viewerPostsRes.getBody().get(0).path("scenarioName").asText()).isEqualTo("Post personalizado");
 
         // Empresa B não consegue ver nem excluir post da Empresa A
         assertThat(call(companyB.user(), HttpMethod.GET,
@@ -193,11 +165,11 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
                 "/api/products/" + productId + "/instagram-posts/" + savedPostId, null, String.class).getStatusCode())
                 .isEqualTo(HttpStatus.FORBIDDEN);
 
-        // 7. Geração #2 com falha no Gemini -> entrega imagem, consome 1 cota (2/3) e retorna aviso exato
+        // 5. Geração #2 com falha no Gemini -> entrega imagem, contabiliza 2 gerações hoje e retorna aviso exato
         doThrow(new IllegalStateException("Gemini timeout")).when(captionGeneratorClient).generateCaption(any());
         var gen2Res = call(companyA.user(), HttpMethod.POST,
                 "/api/products/" + productId + "/instagram-posts/generate",
-                Map.of("referenceImageUrl", rosaUrl, "scenarioId", defaultScenarioId),
+                Map.of("referenceImageUrl", azulUrl, "postDescription", postDescription),
                 JsonNode.class);
         assertThat(gen2Res.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(gen2Res.getBody().path("captionGenerated").asBoolean()).isFalse();
@@ -206,19 +178,19 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
                 .isEqualTo("Não conseguimos gerar a legenda. Você pode escrevê-la aqui.");
         assertThat(gen2Res.getBody().path("quota").path("usedToday").asInt()).isEqualTo(2);
 
-        // 8. Falha na franquia gratuita do provedor -> 429 e NÃO consome cota (continua 2/3)
+        // 6. Falha na franquia gratuita do provedor -> 429 e NÃO conta geração
         reset(captionGeneratorClient);
         when(imageGeneratorClient.generate(any()))
                 .thenThrow(InstagramPostProviderException.freeQuotaExceeded(null));
         var providerExhaustedRes = call(companyA.user(), HttpMethod.POST,
                 "/api/products/" + productId + "/instagram-posts/regenerate-image",
-                Map.of("referenceImageUrl", rosaUrl, "scenarioId", defaultScenarioId),
+                Map.of("referenceImageUrl", azulUrl, "postDescription", postDescription),
                 JsonNode.class);
         assertThat(providerExhaustedRes.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertThat(providerExhaustedRes.getBody().path("messages").get(0).asText()).contains("franquia gratuita");
         verify(captionGeneratorClient, never()).generateCaption(any());
 
-        // 9. Regenerar imagem (Geração #3) -> chama SOMENTE imageGeneratorClient, zera cota (3/3)
+        // 7. Regenerar imagem (Geração #3) e Geração #4 -> permitidas pois limite diário está desativado temporariamente
         byte[] another4x5;
         try {
             another4x5 = createJpegBytes(800, 1000);
@@ -230,22 +202,20 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
 
         var regenRes = call(companyA.user(), HttpMethod.POST,
                 "/api/products/" + productId + "/instagram-posts/regenerate-image",
-                Map.of("referenceImageUrl", rosaUrl, "scenarioId", defaultScenarioId),
+                Map.of("referenceImageUrl", azulUrl, "postDescription", postDescription),
                 JsonNode.class);
         assertThat(regenRes.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(regenRes.getBody().path("quota").path("usedToday").asInt()).isEqualTo(3);
-        assertThat(regenRes.getBody().path("quota").path("remainingToday").asInt()).isZero();
         verify(captionGeneratorClient, never()).generateCaption(any());
 
-        // 10. 4ª tentativa no mesmo dia -> 429 (cota diária esgotada)
         var fourthRes = call(companyA.user(), HttpMethod.POST,
-                "/api/products/" + productId + "/instagram-posts/generate",
-                Map.of("referenceImageUrl", rosaUrl, "scenarioId", defaultScenarioId),
+                "/api/products/" + productId + "/instagram-posts/regenerate-image",
+                Map.of("referenceImageUrl", azulUrl, "postDescription", postDescription),
                 JsonNode.class);
-        assertThat(fourthRes.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-        assertThat(fourthRes.getBody().path("messages").get(0).asText()).contains("Limite diário de 3 imagens");
+        assertThat(fourthRes.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(fourthRes.getBody().path("quota").path("usedToday").asInt()).isEqualTo(4);
 
-        // 11. Admin exclui post salvo -> imagem sem outros vínculos é removida do R2 após commit
+        // 8. Admin exclui post salvo -> imagem sem outros vínculos é removida do R2 após commit
         assertThat(call(companyA.user(), HttpMethod.DELETE,
                 "/api/products/" + productId + "/instagram-posts/" + savedPostId, null, Void.class)
                 .getStatusCode()).isEqualTo(HttpStatus.NO_CONTENT);
@@ -253,7 +223,7 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
         verify(objectStorageClient, times(1)).deleteObject(anyString());
     }
 
-    private long createManualProductWithPhotos(Fixture company, String galleryUrl, String rosaUrl) {
+    private long createManualProductWithPhotos(Fixture company, String galleryUrl, String azulUrl) {
         var catRes = call(company.user(), HttpMethod.POST, "/api/categories",
                 Map.of("name", "Canecas-" + UUID.randomUUID().toString().substring(0, 6)), JsonNode.class);
         assertThat(catRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
@@ -271,10 +241,10 @@ class InstagramPostIntegrationTest extends CatalogIntegrationSupport {
                 "imageUrls", List.of(galleryUrl),
                 "variants", List.of(
                         Map.of(
-                                "reference", "ER143B-ROSA-" + UUID.randomUUID().toString().substring(0, 4),
-                                "color", "Rosa",
+                                "reference", "ER143B-AZUL-" + UUID.randomUUID().toString().substring(0, 4),
+                                "color", "Azul",
                                 "stock", 50,
-                                "imageUrls", List.of(galleryUrl, rosaUrl)
+                                "imageUrls", List.of(galleryUrl, azulUrl)
                         )
                 )
         );

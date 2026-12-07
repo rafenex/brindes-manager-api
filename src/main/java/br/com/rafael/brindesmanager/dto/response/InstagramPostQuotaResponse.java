@@ -9,5 +9,16 @@ public record InstagramPostQuotaResponse(
         int remainingToday,
         LocalDate usageDate,
         OffsetDateTime resetsAt,
-        boolean paidGenerationEnabled
-) {}
+        boolean paidGenerationEnabled,
+        boolean unlimited
+) {
+    public InstagramPostQuotaResponse(
+            int dailyLimit,
+            int usedToday,
+            int remainingToday,
+            LocalDate usageDate,
+            OffsetDateTime resetsAt,
+            boolean paidGenerationEnabled) {
+        this(dailyLimit, usedToday, remainingToday, usageDate, resetsAt, paidGenerationEnabled, dailyLimit <= 0);
+    }
+}

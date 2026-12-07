@@ -121,4 +121,28 @@ class InstagramPostQuotaServiceTest {
         assertThat(captor.getValue().getProviderErrorCode()).isEqualTo("PROVIDER_FREE_QUOTA_EXCEEDED");
         assertThat(captor.getValue().getCompletedAt()).isNotNull();
     }
+
+    @Test
+    void allowsUnlimitedGenerationsWhenDailyLimitIsDisabled() {
+        properties.setDailyLimit(0);
+        Clock clock = Clock.fixed(Instant.parse("2026-12-06T15:00:00Z"), ZoneId.of("UTC"));
+        var service = new InstagramPostQuotaService(usageRepository, jdbc, properties, clock);
+
+        doNothing().when(jdbc).query(anyString(), any(RowCallbackHandler.class), anyLong());
+        when(usageRepository.countByCompanyIdAndUsageDateAndStatus(10L, LocalDate.of(2026, 12, 6), "SUCCEEDED"))
+                .thenReturn(5L);
+        when(usageRepository.save(any())).thenAnswer(inv -> {
+            InstagramPostGenerationUsage u = inv.getArgument(0);
+            u.setId(101L);
+            return u;
+        });
+
+        var quota = service.getQuota(10L);
+        assertThat(quota.unlimited()).isTrue();
+        assertThat(quota.dailyLimit()).isZero();
+        assertThat(quota.usedToday()).isEqualTo(5);
+
+        Long usageId = service.reserveGenerationSlot(10L, 50L, 7L);
+        assertThat(usageId).isEqualTo(101L);
+    }
 }

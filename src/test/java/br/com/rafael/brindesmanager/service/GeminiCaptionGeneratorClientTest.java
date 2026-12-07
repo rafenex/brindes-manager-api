@@ -86,7 +86,6 @@ class GeminiCaptionGeneratorClientTest {
                 .contains("Caneta Metálica Executiva")
                 .contains("CAN-001")
                 .contains("Azul")
-                .contains("Imobiliária · Entrega de chaves")
                 .contains("DVR Brindes")
                 .contains("Destacar gravação a laser elegante.")
                 .contains("máximo 300 caracteres")

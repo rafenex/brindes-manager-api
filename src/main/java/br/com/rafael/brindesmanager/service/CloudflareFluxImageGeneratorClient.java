@@ -32,11 +32,16 @@ public class CloudflareFluxImageGeneratorClient implements InstagramImageGenerat
 
     private final InstagramPostProperties properties;
     private final ObjectMapper objectMapper;
+    private final InstagramPostImageComposer imageComposer;
     private final HttpClient httpClient;
 
-    public CloudflareFluxImageGeneratorClient(InstagramPostProperties properties, ObjectMapper objectMapper) {
+    public CloudflareFluxImageGeneratorClient(
+            InstagramPostProperties properties,
+            ObjectMapper objectMapper,
+            InstagramPostImageComposer imageComposer) {
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.imageComposer = imageComposer;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(15))
                 .followRedirects(HttpClient.Redirect.NORMAL)
@@ -57,7 +62,7 @@ public class CloudflareFluxImageGeneratorClient implements InstagramImageGenerat
         byte[] referenceBytes = downloadReferenceImage(request.referenceImageUrl());
         String prompt = buildPrompt(request);
         String boundary = "----BrindesManagerFlux" + UUID.randomUUID().toString().replace("-", "");
-        byte[] multipartBody = buildMultipartBody(boundary, prompt, referenceBytes);
+        byte[] multipartBody = buildMultipartBody(boundary, prompt);
 
         String endpoint = trimTrailingSlash(cf.getBaseUrl())
                 + "/accounts/" + cf.getAccountId().trim()
@@ -105,21 +110,9 @@ public class CloudflareFluxImageGeneratorClient implements InstagramImageGenerat
             );
         }
 
-        byte[] imageBytes = extractImageBytes(response.body(), responseContentType);
-        String detectedContentType = detectContentType(imageBytes, responseContentType);
-        int width = TARGET_WIDTH;
-        int height = TARGET_HEIGHT;
-        try {
-            BufferedImage decoded = ImageIO.read(new ByteArrayInputStream(imageBytes));
-            if (decoded != null) {
-                width = decoded.getWidth();
-                height = decoded.getHeight();
-            }
-        } catch (IOException ignored) {
-            // Mantém dimensões alvo 4:5 caso ImageIO não decodifique metadados
-        }
-
-        return new GeneratedImage(imageBytes, detectedContentType, width, height);
+        byte[] backgroundBytes = extractImageBytes(response.body(), responseContentType);
+        InstagramPostImageComposer.ComposedImage composed = imageComposer.compose(backgroundBytes, referenceBytes);
+        return new GeneratedImage(composed.bytes(), composed.contentType(), composed.width(), composed.height());
     }
 
     private byte[] downloadReferenceImage(String imageUrl) {
@@ -154,12 +147,11 @@ public class CloudflareFluxImageGeneratorClient implements InstagramImageGenerat
         }
     }
 
-    private byte[] buildMultipartBody(String boundary, String prompt, byte[] referenceImageBytes) {
+    private byte[] buildMultipartBody(String boundary, String prompt) {
         try (ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             writeFormField(out, boundary, "prompt", prompt);
             writeFormField(out, boundary, "width", String.valueOf(TARGET_WIDTH));
             writeFormField(out, boundary, "height", String.valueOf(TARGET_HEIGHT));
-            writeFileField(out, boundary, "input_image_0", "reference.jpg", "image/jpeg", referenceImageBytes);
             out.write(("--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
             return out.toByteArray();
         } catch (IOException ex) {
@@ -257,25 +249,37 @@ public class CloudflareFluxImageGeneratorClient implements InstagramImageGenerat
 
     String buildPrompt(ImageGenerationRequest request) {
         StringBuilder sb = new StringBuilder();
-        sb.append("Foto publicitária realista vertical 4:5 para Instagram centrada no brinde da foto de referência: ");
+        sb.append("Fotografia publicitária realista vertical 4:5 de FUNDO e ambientação para post de Instagram (still life), com iluminação natural suave e foco limpo. ");
+        sb.append("Gere APENAS o cenário/fundo e os acessórios de apoio ao redor. ");
+        sb.append("RESERVE um espaço central livre, limpo e bem iluminado na superfície para posicionar posteriormente o brinde real (");
         sb.append(request.productName());
         if (request.selectedVariantLabel() != null && !request.selectedVariantLabel().isBlank()
                 && !"Galeria principal".equalsIgnoreCase(request.selectedVariantLabel())) {
-            sb.append(" (cor/variação: ").append(request.selectedVariantLabel()).append(")");
+            sb.append(" - ").append(request.selectedVariantLabel());
         }
-        sb.append(". ");
-        sb.append("Mostre o produto inteiro, nítido e em escala real, preservando fielmente sua cor, forma e acabamento da foto de referência. ");
-        sb.append("Destaque o brinde pelo enquadramento e pela iluminação natural de estúdio/ambiente. ");
-        sb.append("O brinde deve sempre aparecer personalizado com o nome e/ou logo discreto de uma empresa fictícia coerente com o segmento escolhido, aplicado de forma realista no próprio produto (sem usar marcas reais de terceiros). ");
-        sb.append("Use o segmento escolhido apenas para definir a ambientação e os acessórios de apoio ao redor do produto, sem obstruir nenhuma parte do brinde. ");
-        sb.append("Por padrão, componha a cena sem pessoas e sem mãos (still life / fotografia de produto ambientada). ");
-        sb.append("Segmento e referência de ambientação (").append(request.scenarioName()).append("): ")
-                .append(request.scenarioDescription()).append(" ");
-        if (request.postDetails() != null && !request.postDetails().isBlank()) {
-            sb.append("Detalhes adicionais para esta imagem: ").append(request.postDetails().trim()).append(". ");
+        sb.append("). ");
+        sb.append("NÃO inclua, NÃO desenhe e NÃO gere nenhum exemplar do produto/brinde na cena — o espaço central destinado ao produto deve ficar vazio para composição posterior. ");
+        sb.append("Por padrão, componha o fundo sem pessoas e sem mãos. ");
+        String sceneBrief = resolveSceneBrief(request);
+        if (sceneBrief != null) {
+            sb.append("Ambientação e acessórios desejados: ").append(sceneBrief).append(". ");
         }
-        sb.append("Composição limpa, elegante e pronta para publicação no Instagram, sem textos sobrepostos na foto e sem marcas d'água.");
+        sb.append("Composição limpa, elegante, realista e pronta para Instagram, sem textos sobrepostos e sem marcas d'água.");
         return sb.toString();
+    }
+
+    private String resolveSceneBrief(ImageGenerationRequest request) {
+        StringBuilder parts = new StringBuilder();
+        if (request.postDetails() != null && !request.postDetails().isBlank()) {
+            parts.append(request.postDetails().trim());
+        }
+        if (request.scenarioDescription() != null && !request.scenarioDescription().isBlank()) {
+            if (!parts.isEmpty()) {
+                parts.append(" ");
+            }
+            parts.append(request.scenarioDescription().trim());
+        }
+        return parts.isEmpty() ? null : parts.toString();
     }
 
     private String trimTrailingSlash(String value) {
