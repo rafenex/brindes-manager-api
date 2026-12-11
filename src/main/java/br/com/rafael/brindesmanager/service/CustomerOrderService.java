@@ -4,6 +4,7 @@ import br.com.rafael.brindesmanager.dto.request.CustomerOrderRequest;
 import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest;
 import br.com.rafael.brindesmanager.dto.request.UpdateOrderStatusRequest;
 import br.com.rafael.brindesmanager.dto.response.CustomerOrderResponse;
+import br.com.rafael.brindesmanager.dto.response.OrderItemOptionResponse;
 import br.com.rafael.brindesmanager.dto.response.OrderItemResponse;
 import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.entity.CatalogVariant;
@@ -11,6 +12,8 @@ import br.com.rafael.brindesmanager.entity.Category;
 import br.com.rafael.brindesmanager.entity.Customer;
 import br.com.rafael.brindesmanager.entity.CustomerOrder;
 import br.com.rafael.brindesmanager.entity.OrderItem;
+import br.com.rafael.brindesmanager.entity.OrderItemOption;
+import br.com.rafael.brindesmanager.enums.OrderStatus;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.CategoryNameConflictException;
@@ -87,7 +90,7 @@ public class CustomerOrderService {
             ManualProductService.ResolvedVariant product = item.productId() == null
                     ? products.get(item.productDraftKey())
                     : resolveVariant(company, item.productId(), true);
-            if (!imported) pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
+            if (!imported) pricing.initializeFromOrder(company, product.variant(), effectiveUnitPriceForPricing(item));
             addItem(order, product, item, product.reference(), product.name());
         }
         return saveOrder(order);
@@ -216,8 +219,11 @@ public class CustomerOrderService {
                     : resolveVariant(company, item.productId(),
                             !previous.containsKey(item.productId()));
             Snapshot snapshot = nextSnapshot(previous, product);
-            if ("MANUAL".equals(order.getOrigin())) pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
+            if ("MANUAL".equals(order.getOrigin())) pricing.initializeFromOrder(company, product.variant(), effectiveUnitPriceForPricing(item));
             addItem(order, product, item, snapshot.reference(), snapshot.name());
+        }
+        if (requiresSelectedQuantityOption(order.getStatus())) {
+            validateAllMultipleOptionsSelected(order);
         }
         CustomerOrderResponse response = saveOrder(order);
         scheduleRemovedItemImageCleanup(company, previousImageUrls, order.getItems());
@@ -260,13 +266,66 @@ public class CustomerOrderService {
         String composedUrl = normalizeUrl(item.composedImageUrl());
         String logoUrl = normalizeUrl(item.logoImageUrl());
         boolean hasLogo = composedUrl != null || logoUrl != null;
-        order.addItem(OrderItem.builder()
+
+        List<CreateCustomerOrderRequest.QuantityOption> requestedOptions =
+                item.quantityOptions() == null ? List.of() : item.quantityOptions();
+
+        Integer effectiveQuantity;
+        BigDecimal effectiveUnitPrice;
+        BigDecimal effectiveTotalPrice;
+        List<OrderItemOption> builtOptions = new java.util.ArrayList<>();
+
+        if (requestedOptions.size() > 1) {
+            java.util.Set<Integer> seenQuantities = new HashSet<>();
+            OrderItemOption selectedOption = null;
+            int sortOrder = 0;
+            for (var opt : requestedOptions) {
+                if (!seenQuantities.add(opt.quantity())) {
+                    throw new BusinessException("Não é permitido repetir a mesma quantidade alternativa no mesmo item.");
+                }
+                boolean isSelected = Boolean.TRUE.equals(opt.selected());
+                OrderItemOption entity = OrderItemOption.builder()
+                        .quantity(opt.quantity())
+                        .unitPrice(opt.unitPrice())
+                        .totalPrice(calculateItemTotal(opt.quantity(), opt.unitPrice()))
+                        .selected(isSelected)
+                        .sortOrder(sortOrder++)
+                        .build();
+                if (isSelected) {
+                    if (selectedOption != null) {
+                        throw new BusinessException("Selecione apenas uma quantidade escolhida por item.");
+                    }
+                    selectedOption = entity;
+                }
+                builtOptions.add(entity);
+            }
+            if (selectedOption != null) {
+                effectiveQuantity = selectedOption.getQuantity();
+                effectiveUnitPrice = selectedOption.getUnitPrice();
+                effectiveTotalPrice = selectedOption.getTotalPrice();
+            } else {
+                effectiveQuantity = builtOptions.get(0).getQuantity();
+                effectiveUnitPrice = null;
+                effectiveTotalPrice = null;
+            }
+        } else if (requestedOptions.size() == 1) {
+            var single = requestedOptions.get(0);
+            effectiveQuantity = single.quantity();
+            effectiveUnitPrice = single.unitPrice();
+            effectiveTotalPrice = calculateItemTotal(effectiveQuantity, effectiveUnitPrice);
+        } else {
+            effectiveQuantity = item.quantity();
+            effectiveUnitPrice = item.unitPrice();
+            effectiveTotalPrice = calculateItemTotal(effectiveQuantity, effectiveUnitPrice);
+        }
+
+        OrderItem orderItem = OrderItem.builder()
                 .catalogVariant(product.variant())
                 .productReference(reference)
                 .productName(name)
-                .quantity(item.quantity())
-                .unitPrice(item.unitPrice())
-                .totalPrice(calculateItemTotal(item.quantity(), item.unitPrice()))
+                .quantity(effectiveQuantity)
+                .unitPrice(effectiveUnitPrice)
+                .totalPrice(effectiveTotalPrice)
                 .customDescription(item.customDescription())
                 .composedImageUrl(composedUrl)
                 .logoImageUrl(logoUrl)
@@ -275,7 +334,45 @@ public class CustomerOrderService {
                 .logoScale(hasLogo ? item.logoScale() : null)
                 .logoRotation(hasLogo ? item.logoRotation() : null)
                 .logoRemoveWhiteBg(hasLogo && Boolean.TRUE.equals(item.logoRemoveWhiteBg()))
-                .build());
+                .build();
+
+        for (OrderItemOption option : builtOptions) {
+            orderItem.addQuantityOption(option);
+        }
+
+        order.addItem(orderItem);
+    }
+
+    private BigDecimal effectiveUnitPriceForPricing(CreateCustomerOrderRequest.Item item) {
+        List<CreateCustomerOrderRequest.QuantityOption> options = item.quantityOptions();
+        if (options == null || options.isEmpty()) {
+            return item.unitPrice();
+        }
+        if (options.size() == 1) {
+            return options.get(0).unitPrice();
+        }
+        return options.stream()
+                .filter(opt -> Boolean.TRUE.equals(opt.selected()))
+                .map(CreateCustomerOrderRequest.QuantityOption::unitPrice)
+                .findFirst()
+                .orElse(null);
+    }
+
+    private boolean requiresSelectedQuantityOption(OrderStatus status) {
+        return status == OrderStatus.APPROVED
+                || status == OrderStatus.IN_PRODUCTION
+                || status == OrderStatus.DELIVERED
+                || status == OrderStatus.PAID;
+    }
+
+    private void validateAllMultipleOptionsSelected(CustomerOrder order) {
+        boolean hasUnresolved = order.getItems().stream()
+                .anyMatch(item -> item.hasMultipleOptions() && item.findSelectedOption().isEmpty());
+        if (hasUnresolved) {
+            throw new BusinessException(
+                    "Selecione a quantidade escolhida para todos os itens com opções alternativas antes de aprovar o pedido."
+            );
+        }
     }
 
     private static String normalizeUrl(String value) {
@@ -330,6 +427,10 @@ public class CustomerOrderService {
         CustomerOrder order =
                 findActiveOrderByIdAndCurrentUser(id);
 
+        if (requiresSelectedQuantityOption(request.status())) {
+            validateAllMultipleOptionsSelected(order);
+        }
+
         order.setStatus(request.status());
         order.setUpdatedAt(LocalDateTime.now());
 
@@ -383,6 +484,9 @@ public class CustomerOrderService {
     private BigDecimal calculateOrderTotal(List<OrderItem> items) {
         BigDecimal total = BigDecimal.ZERO;
         for (OrderItem item : items) {
+            if (item.hasMultipleOptions() && item.findSelectedOption().isEmpty()) {
+                return null;
+            }
             if (item.getTotalPrice() == null) {
                 return null;
             }
@@ -481,6 +585,17 @@ public class CustomerOrderService {
     private OrderItemResponse toItemResponse(OrderItem item, Map<Long, String> variantImages) {
         CatalogVariant variant = item.getCatalogVariant();
         String variantImageUrl = variantImages.getOrDefault(variant.getId(), variant.getImageUrl());
+        List<OrderItemOptionResponse> options = item.getQuantityOptions() == null
+                ? List.of()
+                : item.getQuantityOptions().stream()
+                .map(opt -> new OrderItemOptionResponse(
+                        opt.getId(),
+                        opt.getQuantity(),
+                        opt.getUnitPrice(),
+                        opt.getTotalPrice(),
+                        opt.isSelectedOption()
+                ))
+                .toList();
         return new OrderItemResponse(
                 item.getId(),
                 variant.getId(),
@@ -497,7 +612,8 @@ public class CustomerOrderService {
                 item.getLogoPosY(),
                 item.getLogoScale(),
                 item.getLogoRotation(),
-                Boolean.TRUE.equals(item.getLogoRemoveWhiteBg())
+                Boolean.TRUE.equals(item.getLogoRemoveWhiteBg()),
+                options
         );
     }
 }

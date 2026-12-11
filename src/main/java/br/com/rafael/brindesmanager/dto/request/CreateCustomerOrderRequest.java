@@ -24,6 +24,16 @@ public record CreateCustomerOrderRequest(
         categoryDrafts = categoryDrafts == null ? List.of() : categoryDrafts;
     }
 
+    public record QuantityOption(
+            @NotNull(message = "A quantidade da opção é obrigatória")
+            @Min(value = 1, message = "A quantidade da opção deve ser maior que zero")
+            Integer quantity,
+            @DecimalMin(value = "0.01", message = "O preço unitário da opção deve ser maior que zero")
+            BigDecimal unitPrice,
+            Boolean selected
+    ) {
+    }
+
     public record Item(Long productId, String productDraftKey,
                        @NotNull @Min(1) Integer quantity,
                        @DecimalMin("0.01") BigDecimal unitPrice,
@@ -34,10 +44,18 @@ public record CreateCustomerOrderRequest(
                        @DecimalMin("-0.5") @DecimalMax("1.5") Double logoPosY,
                        @DecimalMin("0.02") @DecimalMax("3.0") Double logoScale,
                        @DecimalMin("-360.0") @DecimalMax("360.0") Double logoRotation,
-                       Boolean logoRemoveWhiteBg) {
+                       Boolean logoRemoveWhiteBg,
+                       List<@NotNull @Valid QuantityOption> quantityOptions) {
         public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice, String customDescription) {
             this(productId, productDraftKey, quantity, unitPrice, customDescription,
-                    null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null);
+        }
+
+        public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice, String customDescription,
+                    String composedImageUrl, String logoImageUrl, Double logoPosX, Double logoPosY,
+                    Double logoScale, Double logoRotation, Boolean logoRemoveWhiteBg) {
+            this(productId, productDraftKey, quantity, unitPrice, customDescription,
+                    composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation, logoRemoveWhiteBg, null);
         }
 
         @AssertTrue(message = "Escolha um produto existente ou um rascunho")

@@ -4,6 +4,8 @@ import br.com.rafael.brindesmanager.entity.Company;
 import br.com.rafael.brindesmanager.entity.Customer;
 import br.com.rafael.brindesmanager.entity.CustomerOrder;
 import br.com.rafael.brindesmanager.entity.OrderItem;
+import br.com.rafael.brindesmanager.entity.OrderItemOption;
+import br.com.rafael.brindesmanager.enums.OrderStatus;
 import br.com.rafael.brindesmanager.service.CustomerOrderService;
 import com.lowagie.text.*;
 import com.lowagie.text.pdf.PdfPCell;
@@ -177,7 +179,7 @@ public class OrderPdfService {
 
         PdfPTable table = new PdfPTable(7);
         table.setWidthPercentage(100);
-        table.setWidths(new float[]{1.3f, 1.75f, 2.2f, 1.95f, 0.7f, 1.25f, 1.25f});
+        table.setWidths(new float[]{1.3f, 1.75f, 2.0f, 1.6f, 1.25f, 1.25f, 1.25f});
 
         addHeaderCell(table, "Foto");
         addHeaderCell(table, "Ref.");
@@ -190,13 +192,46 @@ public class OrderPdfService {
         Map<Long, String> variantImages = resolveVariantImagesForPdf(order);
 
         for (OrderItem item : order.getItems()) {
-            addImageCell(table, resolveItemImageUrl(item, variantImages));
-            addBodyCell(table, valueOrDash(item.getProductReference()));
-            addBodyCell(table, valueOrDash(item.getProductName()));
-            addBodyCell(table, valueOrDash(item.getCustomDescription()));
-            addBodyCell(table, String.valueOf(item.getQuantity()));
-            addBodyCell(table, formatCurrency(item.getUnitPrice()));
-            addBodyCell(table, formatCurrency(item.getTotalPrice()));
+            String imageUrl = resolveItemImageUrl(item, variantImages);
+            if (item.hasMultipleOptions() && order.getStatus() == OrderStatus.BUDGET) {
+                List<OrderItemOption> options = item.getQuantityOptions();
+                int rowspan = options.size();
+                addImageCell(table, imageUrl, rowspan);
+                addBodyCell(table, valueOrDash(item.getProductReference()), rowspan);
+                addBodyCell(table, valueOrDash(item.getProductName()), rowspan);
+                addBodyCell(table, valueOrDash(item.getCustomDescription()), rowspan);
+
+                for (OrderItemOption option : options) {
+                    boolean highlighted = option.isSelectedOption();
+                    String qtyLabel = highlighted
+                            ? option.getQuantity() + "\n(Escolhida)"
+                            : String.valueOf(option.getQuantity());
+                    addOptionCell(table, qtyLabel, highlighted);
+                    addOptionCell(table, formatCurrency(option.getUnitPrice()), highlighted);
+                    addOptionCell(table, formatCurrency(option.getTotalPrice()), highlighted);
+                }
+            } else if (item.hasMultipleOptions()) {
+                OrderItemOption chosen = item.findSelectedOption().orElse(null);
+                Integer qty = chosen != null ? chosen.getQuantity() : item.getQuantity();
+                BigDecimal unitPrice = chosen != null ? chosen.getUnitPrice() : item.getUnitPrice();
+                BigDecimal totalPrice = chosen != null ? chosen.getTotalPrice() : item.getTotalPrice();
+
+                addImageCell(table, imageUrl, 1);
+                addBodyCell(table, valueOrDash(item.getProductReference()), 1);
+                addBodyCell(table, valueOrDash(item.getProductName()), 1);
+                addBodyCell(table, valueOrDash(item.getCustomDescription()), 1);
+                addBodyCell(table, String.valueOf(qty), 1);
+                addBodyCell(table, formatCurrency(unitPrice), 1);
+                addBodyCell(table, formatCurrency(totalPrice), 1);
+            } else {
+                addImageCell(table, imageUrl, 1);
+                addBodyCell(table, valueOrDash(item.getProductReference()), 1);
+                addBodyCell(table, valueOrDash(item.getProductName()), 1);
+                addBodyCell(table, valueOrDash(item.getCustomDescription()), 1);
+                addBodyCell(table, String.valueOf(item.getQuantity()), 1);
+                addBodyCell(table, formatCurrency(item.getUnitPrice()), 1);
+                addBodyCell(table, formatCurrency(item.getTotalPrice()), 1);
+            }
         }
 
         document.add(table);
@@ -234,8 +269,11 @@ public class OrderPdfService {
         return null;
     }
 
-    private void addImageCell(PdfPTable table, String imageUrl) {
+    private void addImageCell(PdfPTable table, String imageUrl, int rowspan) {
         PdfPCell cell = new PdfPCell();
+        if (rowspan > 1) {
+            cell.setRowspan(rowspan);
+        }
         cell.setPadding(4);
         cell.setHorizontalAlignment(Element.ALIGN_CENTER);
         cell.setVerticalAlignment(Element.ALIGN_MIDDLE);
@@ -321,12 +359,28 @@ public class OrderPdfService {
         table.addCell(cell);
     }
 
-    private void addBodyCell(PdfPTable table, String value) {
+    private void addBodyCell(PdfPTable table, String value, int rowspan) {
         Font font = FontFactory.getFont(FontFactory.HELVETICA, 9);
+
+        PdfPCell cell = new PdfPCell(new Phrase(value, font));
+        if (rowspan > 1) {
+            cell.setRowspan(rowspan);
+        }
+        cell.setPadding(5);
+        cell.setVerticalAlignment(Element.ALIGN_MIDDLE);
+
+        table.addCell(cell);
+    }
+
+    private void addOptionCell(PdfPTable table, String value, boolean highlighted) {
+        Font font = FontFactory.getFont(highlighted ? FontFactory.HELVETICA_BOLD : FontFactory.HELVETICA, 9);
 
         PdfPCell cell = new PdfPCell(new Phrase(value, font));
         cell.setPadding(5);
         cell.setVerticalAlignment(Element.ALIGN_MIDDLE);
+        if (highlighted) {
+            cell.setBackgroundColor(new Color(239, 246, 255));
+        }
 
         table.addCell(cell);
     }

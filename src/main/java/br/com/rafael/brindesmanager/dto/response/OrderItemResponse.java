@@ -1,6 +1,7 @@
 package br.com.rafael.brindesmanager.dto.response;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 public record OrderItemResponse(
         Long id,
@@ -18,6 +19,7 @@ public record OrderItemResponse(
         Double logoPosY,
         Double logoScale,
         Double logoRotation,
-        Boolean logoRemoveWhiteBg
+        Boolean logoRemoveWhiteBg,
+        List<OrderItemOptionResponse> quantityOptions
 ) {
 }
