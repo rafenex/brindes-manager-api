@@ -29,7 +29,7 @@ import static org.mockito.Mockito.*;
 @ExtendWith(MockitoExtension.class)
 class OrderPdfServiceTest {
     @ParameterizedTest
-    @CsvSource({"PAID,Pago", "BUDGET,Orçamento", "APPROVED,Aprovado",
+    @CsvSource({"PAID,Pago", "BUDGET,Orçamento", "SENT,Enviado", "APPROVED,Aprovado",
             "IN_PRODUCTION,Em produção", "DELIVERED,Entregue", "CANCELED,Cancelado"})
     void presentsTheCurrentStatusInThePdf(OrderStatus status, String label) throws Exception {
         order.setStatus(status);

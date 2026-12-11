@@ -2,8 +2,10 @@ package br.com.rafael.brindesmanager.service;
 
 import br.com.rafael.brindesmanager.dto.request.CustomerOrderRequest;
 import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest;
+import br.com.rafael.brindesmanager.dto.request.UpdateOrderFollowUpRequest;
 import br.com.rafael.brindesmanager.dto.request.UpdateOrderStatusRequest;
 import br.com.rafael.brindesmanager.dto.response.CustomerOrderResponse;
+import br.com.rafael.brindesmanager.dto.response.OrderFollowUpSummaryResponse;
 import br.com.rafael.brindesmanager.dto.response.OrderItemResponse;
 import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.entity.CatalogVariant;
@@ -11,6 +13,7 @@ import br.com.rafael.brindesmanager.entity.Category;
 import br.com.rafael.brindesmanager.entity.Customer;
 import br.com.rafael.brindesmanager.entity.CustomerOrder;
 import br.com.rafael.brindesmanager.entity.OrderItem;
+import br.com.rafael.brindesmanager.enums.OrderStatus;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.CategoryNameConflictException;
@@ -25,7 +28,9 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.HashMap;
@@ -322,6 +327,9 @@ public class CustomerOrderService {
         return toResponse(updatedOrder);
     }
 
+    private static final ZoneId BUSINESS_ZONE = ZoneId.of("America/Sao_Paulo");
+    private static final List<OrderStatus> FOLLOW_UP_OPEN_STATUSES = List.of(OrderStatus.BUDGET, OrderStatus.SENT);
+
     @Transactional
     public CustomerOrderResponse updateStatus(
             Long id,
@@ -330,13 +338,107 @@ public class CustomerOrderService {
         CustomerOrder order =
                 findActiveOrderByIdAndCurrentUser(id);
 
+        LocalDateTime now = LocalDateTime.now();
         order.setStatus(request.status());
-        order.setUpdatedAt(LocalDateTime.now());
+        if (request.status() == OrderStatus.SENT && order.getSentAt() == null) {
+            order.setSentAt(now);
+        }
+        if (closesPendingFollowUp(request.status())
+                && order.getFollowUpDate() != null
+                && order.getFollowUpCompletedAt() == null) {
+            order.setFollowUpCompletedAt(now);
+        }
+        order.setUpdatedAt(now);
 
         CustomerOrder updatedOrder =
                 customerOrderRepository.save(order);
 
         return toResponse(updatedOrder);
+    }
+
+    @Transactional
+    public CustomerOrderResponse updateFollowUp(Long id, UpdateOrderFollowUpRequest request) {
+        if (request == null || (!Boolean.TRUE.equals(request.markAsSent()) && request.followUpDate() == null)) {
+            throw new BusinessException("Informe a marcação de envio ou uma data de retorno.");
+        }
+        CustomerOrder order = findActiveOrderByIdAndCurrentUser(id);
+        LocalDateTime now = LocalDateTime.now();
+
+        if (Boolean.TRUE.equals(request.markAsSent())) {
+            if (order.getStatus() == OrderStatus.BUDGET) {
+                order.setStatus(OrderStatus.SENT);
+            }
+            if (order.getSentAt() == null) {
+                order.setSentAt(now);
+            }
+        }
+        if (request.followUpDate() != null) {
+            order.setFollowUpDate(request.followUpDate());
+            order.setFollowUpCompletedAt(null);
+        }
+        order.setUpdatedAt(now);
+
+        return toResponse(customerOrderRepository.save(order));
+    }
+
+    @Transactional
+    public CustomerOrderResponse completeFollowUp(Long id) {
+        CustomerOrder order = findActiveOrderByIdAndCurrentUser(id);
+        if (order.getFollowUpDate() == null) {
+            throw new BusinessException("Este orçamento não possui data de retorno agendada.");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        order.setFollowUpCompletedAt(now);
+        order.setUpdatedAt(now);
+        return toResponse(customerOrderRepository.save(order));
+    }
+
+    @Transactional(readOnly = true)
+    public OrderFollowUpSummaryResponse listFollowUps() {
+        return listFollowUps(LocalDate.now(BUSINESS_ZONE));
+    }
+
+    @Transactional(readOnly = true)
+    public OrderFollowUpSummaryResponse listFollowUps(LocalDate referenceDate) {
+        Long companyId = currentUserService.getCurrentCompanyId();
+        List<CustomerOrder> pending = customerOrderRepository.findPendingFollowUps(
+                companyId, FOLLOW_UP_OPEN_STATUSES, referenceDate);
+
+        List<OrderFollowUpSummaryResponse.Item> overdue = new java.util.ArrayList<>();
+        List<OrderFollowUpSummaryResponse.Item> today = new java.util.ArrayList<>();
+
+        for (CustomerOrder order : pending) {
+            boolean isOverdue = order.getFollowUpDate().isBefore(referenceDate);
+            Customer customer = order.getCustomer();
+            OrderFollowUpSummaryResponse.Item entry = new OrderFollowUpSummaryResponse.Item(
+                    order.getId(),
+                    order.getCode(),
+                    order.getStatus().name(),
+                    customer.getId(),
+                    customer.getName(),
+                    customer.getCompanyName(),
+                    customer.getPhone(),
+                    order.getTotalAmount(),
+                    order.getSentAt(),
+                    order.getFollowUpDate(),
+                    isOverdue
+            );
+            if (isOverdue) {
+                overdue.add(entry);
+            } else {
+                today.add(entry);
+            }
+        }
+
+        return new OrderFollowUpSummaryResponse(overdue, today, overdue.size(), today.size());
+    }
+
+    private boolean closesPendingFollowUp(OrderStatus status) {
+        return status == OrderStatus.APPROVED
+                || status == OrderStatus.IN_PRODUCTION
+                || status == OrderStatus.DELIVERED
+                || status == OrderStatus.PAID
+                || status == OrderStatus.CANCELED;
     }
 
     @Transactional
@@ -464,6 +566,7 @@ public class CustomerOrderService {
                 order.getCustomer().getId(),
                 order.getCustomer().getName(),
                 order.getCustomer().getCompanyName(),
+                order.getCustomer().getPhone(),
                 order.getUser().getId(),
                 order.getStatus().name(),
                 order.getOrigin(),
@@ -474,6 +577,9 @@ public class CustomerOrderService {
                 order.getActive(),
                 order.getCreatedAt(),
                 order.getUpdatedAt(),
+                order.getSentAt(),
+                order.getFollowUpDate(),
+                order.getFollowUpCompletedAt(),
                 items
         );
     }

@@ -1,6 +1,7 @@
 package br.com.rafael.brindesmanager.dto.response;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -10,6 +11,7 @@ public record CustomerOrderResponse(
         Long customerId,
         String customerName,
         String customerCompanyName,
+        String customerPhone,
         Long userId,
         String status,
         String origin,
@@ -20,6 +22,9 @@ public record CustomerOrderResponse(
         Boolean active,
         LocalDateTime createdAt,
         LocalDateTime updatedAt,
+        LocalDateTime sentAt,
+        LocalDate followUpDate,
+        LocalDateTime followUpCompletedAt,
         List<OrderItemResponse> items
 ) {
 }
