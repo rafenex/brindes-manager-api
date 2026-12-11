@@ -43,4 +43,26 @@ public class OrderItem {
 
     @Column(name = "custom_description", length = 500)
     private String customDescription;
+
+    @Column(name = "composed_image_url", columnDefinition = "text")
+    private String composedImageUrl;
+
+    @Column(name = "logo_image_url", columnDefinition = "text")
+    private String logoImageUrl;
+
+    @Column(name = "logo_pos_x")
+    private Double logoPosX;
+
+    @Column(name = "logo_pos_y")
+    private Double logoPosY;
+
+    @Column(name = "logo_scale")
+    private Double logoScale;
+
+    @Column(name = "logo_rotation")
+    private Double logoRotation;
+
+    @Builder.Default
+    @Column(name = "logo_remove_white_bg", nullable = false)
+    private Boolean logoRemoveWhiteBg = Boolean.FALSE;
 }

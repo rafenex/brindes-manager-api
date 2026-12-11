@@ -21,6 +21,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -98,24 +100,36 @@ public class OrderPdfService {
 
     private byte[] resolveCompanyLogoBytes(Company company) {
         if (company.getLogoUrl() != null && !company.getLogoUrl().isBlank()) {
-            try {
-                var client = java.net.http.HttpClient.newBuilder()
-                        .connectTimeout(java.time.Duration.ofSeconds(5))
-                        .followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
-                        .build();
-                var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(company.getLogoUrl().trim()))
-                        .timeout(java.time.Duration.ofSeconds(5))
-                        .GET()
-                        .build();
-                var response = client.send(request, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
-                if (response.statusCode() >= 200 && response.statusCode() < 300 && response.body() != null && response.body().length > 0) {
-                    return response.body();
-                }
-            } catch (Exception ignored) {
-                // Keep PDF generation resilient if external logo URL is temporarily unreachable
+            byte[] downloaded = downloadImageBytes(company.getLogoUrl());
+            if (downloaded != null && downloaded.length > 0) {
+                return downloaded;
             }
         }
         return company.getLogo();
+    }
+
+    protected byte[] downloadImageBytes(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return null;
+        }
+        try {
+            var client = java.net.http.HttpClient.newBuilder()
+                    .connectTimeout(java.time.Duration.ofSeconds(5))
+                    .followRedirects(java.net.http.HttpClient.Redirect.NORMAL)
+                    .build();
+            var request = java.net.http.HttpRequest.newBuilder(java.net.URI.create(rawUrl.trim()))
+                    .timeout(java.time.Duration.ofSeconds(5))
+                    .GET()
+                    .build();
+            var response = client.send(request, java.net.http.HttpResponse.BodyHandlers.ofByteArray());
+            if (response.statusCode() >= 200 && response.statusCode() < 300
+                    && response.body() != null && response.body().length > 0) {
+                return response.body();
+            }
+        } catch (Exception ignored) {
+            // Keep PDF generation resilient if an external image URL is temporarily unreachable
+        }
+        return null;
     }
 
     private void addCustomerDetails(Document document, Customer customer) throws DocumentException {
@@ -161,10 +175,11 @@ public class OrderPdfService {
         section.setSpacingAfter(8);
         document.add(section);
 
-        PdfPTable table = new PdfPTable(6);
+        PdfPTable table = new PdfPTable(7);
         table.setWidthPercentage(100);
-        table.setWidths(new float[]{1.6f, 2.5f, 2.6f, 0.8f, 1.4f, 1.4f});
+        table.setWidths(new float[]{1.3f, 1.75f, 2.2f, 1.95f, 0.7f, 1.25f, 1.25f});
 
+        addHeaderCell(table, "Foto");
         addHeaderCell(table, "Ref.");
         addHeaderCell(table, "Produto");
         addHeaderCell(table, "Descrição");
@@ -172,7 +187,10 @@ public class OrderPdfService {
         addHeaderCell(table, "Vl. Unit.");
         addHeaderCell(table, "Total");
 
+        Map<Long, String> variantImages = resolveVariantImagesForPdf(order);
+
         for (OrderItem item : order.getItems()) {
+            addImageCell(table, resolveItemImageUrl(item, variantImages));
             addBodyCell(table, valueOrDash(item.getProductReference()));
             addBodyCell(table, valueOrDash(item.getProductName()));
             addBodyCell(table, valueOrDash(item.getCustomDescription()));
@@ -182,6 +200,59 @@ public class OrderPdfService {
         }
 
         document.add(table);
+    }
+
+    private Map<Long, String> resolveVariantImagesForPdf(CustomerOrder order) {
+        if (order.getCompany() == null || order.getCompany().getId() == null || order.getItems().isEmpty()) {
+            return Map.of();
+        }
+        List<Long> variantIds = order.getItems().stream()
+                .map(item -> item.getCatalogVariant() != null ? item.getCatalogVariant().getId() : null)
+                .filter(Objects::nonNull)
+                .toList();
+        if (variantIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> resolved = customerOrderService.resolveVariantImageUrls(
+                order.getCompany().getId(), variantIds);
+        return resolved != null ? resolved : Map.of();
+    }
+
+    private String resolveItemImageUrl(OrderItem item, Map<Long, String> variantImages) {
+        if (item.getComposedImageUrl() != null && !item.getComposedImageUrl().isBlank()) {
+            return item.getComposedImageUrl().trim();
+        }
+        if (item.getCatalogVariant() != null) {
+            Long variantId = item.getCatalogVariant().getId();
+            if (variantId != null && variantImages.containsKey(variantId)) {
+                return variantImages.get(variantId);
+            }
+            if (item.getCatalogVariant().getImageUrl() != null && !item.getCatalogVariant().getImageUrl().isBlank()) {
+                return item.getCatalogVariant().getImageUrl().trim();
+            }
+        }
+        return null;
+    }
+
+    private void addImageCell(PdfPTable table, String imageUrl) {
+        PdfPCell cell = new PdfPCell();
+        cell.setPadding(4);
+        cell.setHorizontalAlignment(Element.ALIGN_CENTER);
+        cell.setVerticalAlignment(Element.ALIGN_MIDDLE);
+        if (imageUrl != null && !imageUrl.isBlank()) {
+            byte[] bytes = downloadImageBytes(imageUrl);
+            if (bytes != null && bytes.length > 0) {
+                try {
+                    Image image = Image.getInstance(bytes);
+                    image.scaleToFit(54, 54);
+                    image.setAlignment(Element.ALIGN_CENTER);
+                    cell.addElement(image);
+                } catch (Exception ignored) {
+                    // Keep PDF generation resilient if image bytes cannot be decoded
+                }
+            }
+        }
+        table.addCell(cell);
     }
 
     private void addTotals(Document document, CustomerOrder order) throws DocumentException {

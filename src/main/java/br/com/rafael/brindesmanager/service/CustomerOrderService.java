@@ -49,6 +49,7 @@ public class CustomerOrderService {
     private final CategoryService categoryService;
     private final CatalogVariantRepository variants;
     private final CatalogPricingService pricing;
+    private final ImageStorageService imageStorageService;
     private final JdbcTemplate jdbc;
 
     @Transactional
@@ -87,8 +88,7 @@ public class CustomerOrderService {
                     ? products.get(item.productDraftKey())
                     : resolveVariant(company, item.productId(), true);
             if (!imported) pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
-            addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription(),
-                    product.reference(), product.name());
+            addItem(order, product, item, product.reference(), product.name());
         }
         return saveOrder(order);
     }
@@ -203,6 +203,7 @@ public class CustomerOrderService {
         Map<String, ManualProductService.ResolvedVariant> products =
                 createCatalog(request.items(), request.productDrafts(), request.categoryDrafts());
         Map<Long, Deque<Snapshot>> previous = snapshotsByVariant(order.getItems());
+        List<String> previousImageUrls = collectItemLogoUrls(order.getItems());
         order.setCustomer(customer);
         order.setNotes(request.notes());
         order.setUpdatedAt(LocalDateTime.now());
@@ -216,10 +217,11 @@ public class CustomerOrderService {
                             !previous.containsKey(item.productId()));
             Snapshot snapshot = nextSnapshot(previous, product);
             if ("MANUAL".equals(order.getOrigin())) pricing.initializeFromOrder(company, product.variant(), item.unitPrice());
-            addItem(order, product, item.quantity(), item.unitPrice(), item.customDescription(),
-                    snapshot.reference(), snapshot.name());
+            addItem(order, product, item, snapshot.reference(), snapshot.name());
         }
-        return saveOrder(order);
+        CustomerOrderResponse response = saveOrder(order);
+        scheduleRemovedItemImageCleanup(company, previousImageUrls, order.getItems());
+        return response;
     }
 
     private ManualProductService.ResolvedVariant resolveVariant(long company, long id, boolean activeOnly) {
@@ -253,17 +255,60 @@ public class CustomerOrderService {
                 previous.name() != null ? previous.name() : product.name());
     }
 
-    private void addItem(CustomerOrder order, ManualProductService.ResolvedVariant product, Integer quantity,
-                         BigDecimal unitPrice, String description, String reference, String name) {
+    private void addItem(CustomerOrder order, ManualProductService.ResolvedVariant product,
+                         CreateCustomerOrderRequest.Item item, String reference, String name) {
+        String composedUrl = normalizeUrl(item.composedImageUrl());
+        String logoUrl = normalizeUrl(item.logoImageUrl());
+        boolean hasLogo = composedUrl != null || logoUrl != null;
         order.addItem(OrderItem.builder()
                 .catalogVariant(product.variant())
                 .productReference(reference)
                 .productName(name)
-                .quantity(quantity)
-                .unitPrice(unitPrice)
-                .totalPrice(calculateItemTotal(quantity, unitPrice))
-                .customDescription(description)
+                .quantity(item.quantity())
+                .unitPrice(item.unitPrice())
+                .totalPrice(calculateItemTotal(item.quantity(), item.unitPrice()))
+                .customDescription(item.customDescription())
+                .composedImageUrl(composedUrl)
+                .logoImageUrl(logoUrl)
+                .logoPosX(hasLogo ? item.logoPosX() : null)
+                .logoPosY(hasLogo ? item.logoPosY() : null)
+                .logoScale(hasLogo ? item.logoScale() : null)
+                .logoRotation(hasLogo ? item.logoRotation() : null)
+                .logoRemoveWhiteBg(hasLogo && Boolean.TRUE.equals(item.logoRemoveWhiteBg()))
                 .build());
+    }
+
+    private static String normalizeUrl(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        return value.trim();
+    }
+
+    private List<String> collectItemLogoUrls(List<OrderItem> items) {
+        List<String> urls = new java.util.ArrayList<>();
+        for (OrderItem item : items) {
+            if (item.getComposedImageUrl() != null && !item.getComposedImageUrl().isBlank()) {
+                urls.add(item.getComposedImageUrl().trim());
+            }
+            if (item.getLogoImageUrl() != null && !item.getLogoImageUrl().isBlank()) {
+                urls.add(item.getLogoImageUrl().trim());
+            }
+        }
+        return urls;
+    }
+
+    private void scheduleRemovedItemImageCleanup(long companyId, List<String> previousUrls, List<OrderItem> currentItems) {
+        if (previousUrls.isEmpty()) {
+            return;
+        }
+        java.util.Set<String> currentUrls = new HashSet<>(collectItemLogoUrls(currentItems));
+        List<String> removed = previousUrls.stream()
+                .filter(url -> !currentUrls.contains(url))
+                .toList();
+        if (!removed.isEmpty()) {
+            imageStorageService.scheduleCleanupAfterCommit(companyId, removed);
+        }
     }
 
     private CustomerOrderResponse saveOrder(CustomerOrder order) {
@@ -307,6 +352,10 @@ public class CustomerOrderService {
                 update store_quotes set order_id = null, status = 'PENDING'
                 where company_id = ? and order_id = ?
                 """, order.getCompany().getId(), order.getId());
+        List<String> itemLogoUrls = collectItemLogoUrls(order.getItems());
+        if (!itemLogoUrls.isEmpty()) {
+            imageStorageService.scheduleCleanupAfterCommit(order.getCompany().getId(), itemLogoUrls);
+        }
     }
 
     public CustomerOrder findActiveOrderByIdAndCurrentUser(Long id) {
@@ -357,11 +406,56 @@ public class CustomerOrderService {
         return toResponse(order, null);
     }
 
+    public Map<Long, String> resolveVariantImageUrls(long companyId, java.util.Collection<Long> variantIds) {
+        if (variantIds == null || variantIds.isEmpty()) {
+            return Map.of();
+        }
+        Long[] ids = variantIds.stream().filter(Objects::nonNull).distinct().toArray(Long[]::new);
+        if (ids.length == 0) {
+            return Map.of();
+        }
+        Map<Long, String> result = new HashMap<>();
+        jdbc.query(connection -> {
+            var statement = connection.prepareStatement("""
+                    select v.id,
+                           coalesce(
+                               case when cv.simple and cp.image_urls is not null then cp.image_urls->>0
+                                    when cv.image_urls is null then v.image_url
+                                    else cv.image_urls->>0 end,
+                               v.image_url,
+                               cp.image_urls->>0
+                           ) as image_url
+                    from catalog_variants v
+                    join catalog_products p on p.id = v.product_id
+                    join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
+                    join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
+                    where v.id = any (?) and (p.source = 'XBZ' or p.owner_company_id = ?)
+                    """);
+            statement.setLong(1, companyId);
+            statement.setArray(2, connection.createArrayOf("bigint", ids));
+            statement.setLong(3, companyId);
+            return statement;
+        }, rs -> {
+            String url = rs.getString("image_url");
+            if (url != null && !url.isBlank()) {
+                result.put(rs.getLong("id"), url.trim());
+            }
+        });
+        return result;
+    }
+
     private CustomerOrderResponse toResponse(CustomerOrder order, String customerMessage) {
+        List<Long> variantIds = order.getItems().stream()
+                .map(item -> item.getCatalogVariant() != null ? item.getCatalogVariant().getId() : null)
+                .filter(Objects::nonNull)
+                .toList();
+        Map<Long, String> variantImages = order.getCompany() != null && order.getCompany().getId() != null
+                ? resolveVariantImageUrls(order.getCompany().getId(), variantIds)
+                : Map.of();
 
         List<OrderItemResponse> items = order.getItems()
                 .stream()
-                .map(this::toItemResponse)
+                .map(item -> toItemResponse(item, variantImages))
                 .toList();
 
         return new CustomerOrderResponse(
@@ -384,8 +478,9 @@ public class CustomerOrderService {
         );
     }
 
-    private OrderItemResponse toItemResponse(OrderItem item) {
+    private OrderItemResponse toItemResponse(OrderItem item, Map<Long, String> variantImages) {
         CatalogVariant variant = item.getCatalogVariant();
+        String variantImageUrl = variantImages.getOrDefault(variant.getId(), variant.getImageUrl());
         return new OrderItemResponse(
                 item.getId(),
                 variant.getId(),
@@ -394,7 +489,15 @@ public class CustomerOrderService {
                 item.getQuantity(),
                 item.getUnitPrice(),
                 item.getTotalPrice(),
-                item.getCustomDescription()
+                item.getCustomDescription(),
+                variantImageUrl,
+                item.getComposedImageUrl(),
+                item.getLogoImageUrl(),
+                item.getLogoPosX(),
+                item.getLogoPosY(),
+                item.getLogoScale(),
+                item.getLogoRotation(),
+                Boolean.TRUE.equals(item.getLogoRemoveWhiteBg())
         );
     }
 }

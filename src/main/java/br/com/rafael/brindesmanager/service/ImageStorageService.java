@@ -248,8 +248,14 @@ public class ImageStorageService {
                         select 1 from product_instagram_posts pip
                         where pip.image_url = ?
                     )
+                    or exists(
+                        select 1 from order_items oi
+                        join customer_orders co on co.id = oi.order_id
+                        where co.active
+                          and (oi.composed_image_url = ? or oi.logo_image_url = ?)
+                    )
                 )
-                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
+                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
         return Boolean.TRUE.equals(referenced);
     }
 
