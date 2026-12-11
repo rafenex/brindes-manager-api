@@ -62,6 +62,15 @@ public class CustomUserDetails implements UserDetails {
 
     @Override
     public boolean isEnabled() {
-        return Boolean.TRUE.equals(user.getActive());
+        return Boolean.TRUE.equals(user.getActive()) && Boolean.TRUE.equals(user.getEmailConfirmed());
     }
+
+    public Long getCompanyId() {
+        return user.getCompany().getId();
+    }
+
+    public String getCompanyName() {
+        return user.getCompany().getName();
+    }
+
 }

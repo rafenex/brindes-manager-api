@@ -5,6 +5,7 @@ import jakarta.persistence.*;
 import lombok.*;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +23,7 @@ public class CustomerOrder {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, unique = true, length = 30)
+    @Column(nullable = false, length = 30)
     private String code;
 
     @ManyToOne(fetch = FetchType.LAZY)
@@ -37,7 +38,17 @@ public class CustomerOrder {
     @Column(nullable = false, length = 30)
     private OrderStatus status;
 
-    @Column(nullable = false, precision = 12, scale = 2)
+    @Column(nullable = false, length = 20)
+    @Builder.Default
+    private String origin = "MANUAL";
+
+    @Column(nullable = false, updatable = false)
+    private boolean unread;
+
+    @Column(name = "source_quote_id")
+    private Long sourceQuoteId;
+
+    @Column(precision = 38, scale = 2)
     private BigDecimal totalAmount;
 
     @Column(length = 1000)
@@ -51,6 +62,7 @@ public class CustomerOrder {
             cascade = CascadeType.ALL,
             orphanRemoval = true
     )
+    @OrderBy("id ASC")
     @Builder.Default
     private List<OrderItem> items = new ArrayList<>();
 
@@ -59,6 +71,20 @@ public class CustomerOrder {
 
     private LocalDateTime updatedAt;
 
+    @Column(name = "sent_at")
+    private LocalDateTime sentAt;
+
+    @Column(name = "follow_up_date")
+    private LocalDate followUpDate;
+
+    @Column(name = "follow_up_completed_at")
+    private LocalDateTime followUpCompletedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "company_id", nullable = false)
+    private Company company;
+
+
     @PrePersist
     public void prePersist() {
         this.active = true;
@@ -66,10 +92,6 @@ public class CustomerOrder {
 
         if (this.status == null) {
             this.status = OrderStatus.BUDGET;
-        }
-
-        if (this.totalAmount == null) {
-            this.totalAmount = BigDecimal.ZERO;
         }
     }
 

@@ -10,6 +10,14 @@ public record OrderItemResponse(
         Integer quantity,
         BigDecimal unitPrice,
         BigDecimal totalPrice,
-        String customDescription
+        String customDescription,
+        String variantImageUrl,
+        String composedImageUrl,
+        String logoImageUrl,
+        Double logoPosX,
+        Double logoPosY,
+        Double logoScale,
+        Double logoRotation,
+        Boolean logoRemoveWhiteBg
 ) {
 }

@@ -18,11 +18,32 @@ public class Customer {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(nullable = false, length = 150)
+    @Column(length = 150)
     private String name;
 
-    @Column(length = 150)
+    @Column(nullable = false, length = 150)
     private String companyName;
+
+    @Column(name = "postal_code", columnDefinition = "TEXT")
+    private String postalCode;
+
+    @Column(name = "street", columnDefinition = "TEXT")
+    private String street;
+
+    @Column(name = "address_number", columnDefinition = "TEXT")
+    private String number;
+
+    @Column(name = "address_complement", columnDefinition = "TEXT")
+    private String complement;
+
+    @Column(name = "neighborhood", columnDefinition = "TEXT")
+    private String neighborhood;
+
+    @Column(name = "city", columnDefinition = "TEXT")
+    private String city;
+
+    @Column(name = "state", columnDefinition = "TEXT")
+    private String state;
 
     @Column(length = 30)
     private String document;
@@ -44,6 +65,10 @@ public class Customer {
     private LocalDateTime createdAt;
 
     private LocalDateTime updatedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "company_id", nullable = false)
+    private Company company;
 
     @PrePersist
     public void prePersist() {

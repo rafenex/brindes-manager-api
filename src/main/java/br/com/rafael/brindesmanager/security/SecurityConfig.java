@@ -3,6 +3,10 @@ package br.com.rafael.brindesmanager.security;
 import lombok.RequiredArgsConstructor;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.web.authentication.HttpStatusEntryPoint;
+import org.springframework.security.web.authentication.Http403ForbiddenEntryPoint;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.AuthenticationProvider;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
@@ -41,13 +45,39 @@ public class SecurityConfig {
                         .requestMatchers(
                                 "/api/auth/register",
                                 "/api/auth/login",
+                                "/api/auth/invitations/**",
                                 "/actuator/**",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
                                 "/swagger-ui.html"
                         ).permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/integrations/gmail/oauth/callback").permitAll()
+                        .requestMatchers("/api/system-admin", "/api/system-admin/**").hasRole("SUPER_ADMIN")
+                        .requestMatchers("/api/images", "/api/images/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers("/api/integrations/gmail", "/api/integrations/gmail/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers("/api/users/**", "/api/integrations/xbz", "/api/integrations/xbz/**", "/api/integrations/loja-integrada",
+                                "/api/integrations/loja-integrada/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers("/api/catalog/batch/**", "/api/catalog/*/pricing", "/api/catalog/*/loja-integrada/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/products", "/api/products/editor", "/api/products/seo/suggest").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/products/*", "/api/products/editor/*").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/api/products/*/category").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/products/*").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/products/*/instagram-posts/context").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.POST, "/api/products/*/instagram-posts", "/api/products/*/instagram-posts/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/products/*/instagram-posts/*").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers("/api/instagram-post-scenarios", "/api/instagram-post-scenarios/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers("/api/suppliers/*/xbz", "/api/suppliers/*/xbz/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.PUT, "/api/company/me/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.DELETE, "/api/company/me/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .anyRequest().authenticated()
                 )
+                .exceptionHandling(exceptions -> exceptions.defaultAuthenticationEntryPointFor(
+                        new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED),
+                        request -> request.getRequestURI().substring(request.getContextPath().length())
+                                .matches("/api/users/[^/]+|/api/suppliers/[^/]+/xbz/catalog/sync"
+                                        + "|/api/xbz/catalog|/api/catalog|/api/integrations/loja-integrada(?:/test)?"
+                                        + "|/api/notifications(?:/.*)?|/api/system-admin(?:/.*)?|/api/images(?:/.*)?"))
+                        .defaultAuthenticationEntryPointFor(new Http403ForbiddenEntryPoint(), request -> true))
                 .authenticationProvider(authenticationProvider())
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 .build();

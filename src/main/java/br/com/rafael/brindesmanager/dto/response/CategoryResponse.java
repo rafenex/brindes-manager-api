@@ -7,6 +7,7 @@ public record CategoryResponse(
         String name,
         String description,
         Boolean active,
+        String source,
         LocalDateTime createdAt,
         LocalDateTime updatedAt
 ) {

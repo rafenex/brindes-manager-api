@@ -3,13 +3,18 @@ package br.com.rafael.brindesmanager.service;
 import br.com.rafael.brindesmanager.dto.request.CategoryRequest;
 import br.com.rafael.brindesmanager.dto.response.CategoryDropdownResponse;
 import br.com.rafael.brindesmanager.dto.response.CategoryResponse;
+import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.entity.Category;
 import br.com.rafael.brindesmanager.exception.BusinessException;
+import br.com.rafael.brindesmanager.exception.CategoryNameConflictException;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.repository.CategoryRepository;
+import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -19,26 +24,45 @@ import java.util.List;
 public class CategoryService {
 
     private final CategoryRepository categoryRepository;
+    private final CurrentUserService currentUserService;
 
     @Transactional
     public CategoryResponse create(CategoryRequest request) {
-        if (categoryRepository.existsByNameIgnoreCase(request.name())) {
-            throw new BusinessException("Já existe uma categoria com esse nome");
+        try {
+            return toResponse(createCategory(request));
+        } catch (CategoryNameConflictException ex) {
+            throw new BusinessException(ex.getMessage());
+        }
+    }
+
+    @Transactional
+    public Category createForProduct(String name) {
+        return createCategory(new CategoryRequest(name, null));
+    }
+
+    private Category createCategory(CategoryRequest request) {
+        AppUser user = currentUserService.getCurrentUser();
+        Long companyId = user.getCompany().getId();
+
+        if (categoryRepository.existsByNormalizedName(companyId, request.name(), 0)) {
+            throw new CategoryNameConflictException();
         }
 
         Category category = Category.builder()
                 .name(request.name())
                 .description(request.description())
+                .company(user.getCompany())
                 .build();
 
-        Category savedCategory = categoryRepository.save(category);
-
-        return toResponse(savedCategory);
+        return categoryRepository.save(category);
     }
 
     @Transactional(readOnly = true)
     public List<CategoryResponse> findAll() {
-        return categoryRepository.findAllByActiveTrueOrderByNameAsc()
+        Long companyId = currentUserService.getCurrentCompanyId();
+
+        return categoryRepository
+                .findAllByCompanyIdAndActiveTrueOrderByNameAsc(companyId)
                 .stream()
                 .map(this::toResponse)
                 .toList();
@@ -47,16 +71,17 @@ public class CategoryService {
     @Transactional(readOnly = true)
     public CategoryResponse findById(Long id) {
         Category category = findActiveCategoryById(id);
+
         return toResponse(category);
     }
 
     @Transactional
     public CategoryResponse update(Long id, CategoryRequest request) {
-        Category category = findActiveCategoryById(id);
+        Long companyId = currentUserService.getCurrentCompanyId();
 
-        boolean nameChanged = !category.getName().equalsIgnoreCase(request.name());
+        Category category = lockActiveCategory(id);
 
-        if (nameChanged && categoryRepository.existsByNameIgnoreCase(request.name())) {
+        if (categoryRepository.existsByNormalizedName(companyId, request.name(), id)) {
             throw new BusinessException("Já existe uma categoria com esse nome");
         }
 
@@ -71,31 +96,39 @@ public class CategoryService {
 
     @Transactional
     public void delete(Long id) {
-        Category category = findActiveCategoryById(id);
+        Category category = lockActiveCategory(id);
+        if (categoryRepository.hasLinkedProducts(category.getCompany().getId(), id)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Não é possível inativar a categoria porque ela possui produtos vinculados.");
+        }
+
         category.setActive(false);
         category.setUpdatedAt(LocalDateTime.now());
+
         categoryRepository.save(category);
     }
 
-    public  Category findActiveCategoryById(Long id) {
-        return categoryRepository.findByIdAndActiveTrue(id)
+    public Category lockActiveCategory(Long id) {
+        return categoryRepository.findOneByIdAndCompanyIdAndActiveTrue(id, currentUserService.getCurrentCompanyId())
                 .orElseThrow(() -> new NotFoundException("Categoria não encontrada"));
     }
 
-    private CategoryResponse toResponse(Category category) {
-        return new CategoryResponse(
-                category.getId(),
-                category.getName(),
-                category.getDescription(),
-                category.getActive(),
-                category.getCreatedAt(),
-                category.getUpdatedAt()
-        );
+    private Category findActiveCategoryById(Long id) {
+        Long companyId = currentUserService.getCurrentCompanyId();
+
+        return categoryRepository
+                .findByIdAndCompanyIdAndActiveTrue(id, companyId)
+                .orElseThrow(() ->
+                        new NotFoundException("Categoria não encontrada")
+                );
     }
 
     @Transactional(readOnly = true)
     public List<CategoryDropdownResponse> findAllDropdown() {
-        return categoryRepository.findAllByOrderByNameAsc()
+        Long companyId = currentUserService.getCurrentCompanyId();
+
+        return categoryRepository
+                .findAllByCompanyIdOrderByNameAsc(companyId)
                 .stream()
                 .map(category -> new CategoryDropdownResponse(
                         category.getId(),
@@ -106,7 +139,24 @@ public class CategoryService {
     }
 
     public Category findByCategoryId(Long id) {
-        return categoryRepository.findById(id)
-                .orElseThrow(() -> new NotFoundException("Categoria não encontrada"));
+        Long companyId = currentUserService.getCurrentCompanyId();
+
+        return categoryRepository
+                .findByIdAndCompanyId(id, companyId)
+                .orElseThrow(() ->
+                        new NotFoundException("Categoria não encontrada")
+                );
+    }
+
+    private CategoryResponse toResponse(Category category) {
+        return new CategoryResponse(
+                category.getId(),
+                category.getName(),
+                category.getDescription(),
+                category.getActive(),
+                category.getSource(),
+                category.getCreatedAt(),
+                category.getUpdatedAt()
+        );
     }
 }

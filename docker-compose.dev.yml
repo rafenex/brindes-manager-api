@@ -39,6 +39,10 @@ services:
 
     environment:
       SERVER_PORT: 8080
+      SERVER_FORWARD_HEADERS_STRATEGY: framework
+      APP_GMAIL_CALLBACK_URI: ${APP_GMAIL_CALLBACK_URI:-https://manager.dvrbrindes.com.br/api/integrations/gmail/oauth/callback}
+      APP_GMAIL_UI_URL: ${APP_GMAIL_UI_URL:-https://manager.dvrbrindes.com.br/integrations}
+      APP_GMAIL_AUTO_SYNC_ENABLED: ${APP_GMAIL_AUTO_SYNC_ENABLED:-true}
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${DB_NAME}
       SPRING_DATASOURCE_USERNAME: ${DB_USER}
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
@@ -47,6 +51,31 @@ services:
 
       APP_JWT_SECRET: ${JWT_SECRET}
       APP_JWT_EXPIRATION_MS: ${JWT_EXPIRATION_MS}
+      APP_XBZ_ENCRYPTION_KEY: ${APP_XBZ_ENCRYPTION_KEY:-}
+      APP_XBZ_CATALOG_TIMEOUT_SECONDS: ${APP_XBZ_CATALOG_TIMEOUT_SECONDS:-60}
+      APP_XBZ_CATALOG_AUTO_SYNC_ENABLED: ${APP_XBZ_CATALOG_AUTO_SYNC_ENABLED:-true}
+
+      APP_SUPER_ADMIN_EMAIL: ${APP_SUPER_ADMIN_EMAIL:-dvr.rafa@gmail.com}
+      APP_SUPER_ADMIN_PASSWORD: ${APP_SUPER_ADMIN_PASSWORD:-}
+      APP_SUPER_ADMIN_NAME: ${APP_SUPER_ADMIN_NAME:-Administrador do Sistema}
+      APP_SUPER_ADMIN_COMPANY_NAME: ${APP_SUPER_ADMIN_COMPANY_NAME:-Brindes Manager}
+
+      APP_RESEND_API_KEY: ${APP_RESEND_API_KEY:-}
+      APP_RESEND_FROM: ${APP_RESEND_FROM:-Brindes Manager <onboarding@resend.dev>}
+      APP_RESEND_BASE_URL: ${APP_RESEND_BASE_URL:-https://api.resend.com}
+      APP_FRONTEND_BASE_URL: ${APP_FRONTEND_BASE_URL:-https://manager.dvrbrindes.com.br}
+
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_PUBLIC_URL: ${R2_PUBLIC_URL:-}
+      R2_BUCKET: ${R2_BUCKET:-brindes-manager-images}
+      R2_REGION: ${R2_REGION:-auto}
+      R2_GLOBAL_LIMIT_BYTES: ${R2_GLOBAL_LIMIT_BYTES:-5368709120}
+
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
 
     ports:
       - "127.0.0.1:8080:8080"

@@ -30,14 +30,18 @@ build/
 !**/src/test/**/build/
 
 ### VS Code ###
-.vscode/
+.vscode/*
+!.vscode/launch.json
 
 
 
 ### Environment / secrets ###
+.secrets/
 .env
 .env.*
 !.env.example
+application-local.properties
+application-local-*.properties
 
 ### AWS private keys ###
 *.pem

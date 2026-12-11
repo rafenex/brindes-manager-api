@@ -24,27 +24,40 @@ public class CustomerService {
 
     @Transactional
     public CustomerResponse create(CustomerRequest request) {
-        AppUser user = currentUserService.getCurrentUser();
+        return toResponse(createCustomer(request));
+    }
 
+    Customer createCustomer(CustomerRequest request) {
+        return createCustomer(request, currentUserService.getCurrentUser());
+    }
+
+    Customer createCustomer(CustomerRequest request, AppUser user) {
         Customer customer = Customer.builder()
                 .name(request.name())
                 .companyName(request.companyName())
+                .postalCode(request.postalCode())
+                .street(request.street())
+                .number(request.number())
+                .complement(request.complement())
+                .neighborhood(request.neighborhood())
+                .city(request.city())
+                .state(request.state())
                 .document(request.document())
                 .email(request.email())
                 .phone(request.phone())
                 .user(user)
+                .company(user.getCompany())
                 .build();
 
-        Customer savedCustomer = customerRepository.save(customer);
-
-        return toResponse(savedCustomer);
+        return customerRepository.save(customer);
     }
 
     @Transactional(readOnly = true)
     public List<CustomerResponse> findAll() {
-        Long userId = currentUserService.getCurrentUserId();
+        Long companyId = currentUserService.getCurrentCompanyId();
 
-        return customerRepository.findAllByUserIdAndActiveTrueOrderByNameAsc(userId)
+        return customerRepository
+                .findAllByCompanyIdAndActiveTrueOrderByNameAsc(companyId)
                 .stream()
                 .map(this::toResponse)
                 .toList();
@@ -52,36 +65,39 @@ public class CustomerService {
 
     @Transactional(readOnly = true)
     public CustomerResponse findById(Long id) {
-        Long userId = currentUserService.getCurrentUserId();
+        Long companyId = currentUserService.getCurrentCompanyId();
 
-        Customer customer = findActiveCustomerByIdAndUser(id, userId);
-
-        return toResponse(customer);
+        return toResponse(findActiveCustomerByIdAndCompany(id, companyId));
     }
 
     @Transactional
     public CustomerResponse update(Long id, CustomerRequest request) {
-        Long userId = currentUserService.getCurrentUserId();
+        Long companyId = currentUserService.getCurrentCompanyId();
 
-        Customer customer = findActiveCustomerByIdAndUser(id, userId);
+        Customer customer = findActiveCustomerByIdAndCompany(id, companyId);
 
         customer.setName(request.name());
         customer.setCompanyName(request.companyName());
+        customer.setPostalCode(request.postalCode());
+        customer.setStreet(request.street());
+        customer.setNumber(request.number());
+        customer.setComplement(request.complement());
+        customer.setNeighborhood(request.neighborhood());
+        customer.setCity(request.city());
+        customer.setState(request.state());
         customer.setDocument(request.document());
         customer.setEmail(request.email());
         customer.setPhone(request.phone());
         customer.setUpdatedAt(LocalDateTime.now());
 
-        Customer updatedCustomer = customerRepository.save(customer);
-
-        return toResponse(updatedCustomer);
+        return toResponse(customerRepository.save(customer));
     }
 
     @Transactional
     public void delete(Long id) {
-        Long userId = currentUserService.getCurrentUserId();
+        Long companyId = currentUserService.getCurrentCompanyId();
 
-        Customer customer = findActiveCustomerByIdAndUser(id, userId);
+        Customer customer = findActiveCustomerByIdAndCompany(id, companyId);
 
         customer.setActive(false);
         customer.setUpdatedAt(LocalDateTime.now());
@@ -90,13 +106,48 @@ public class CustomerService {
     }
 
     public Customer findActiveCustomerByIdAndCurrentUser(Long id) {
-        Long userId = currentUserService.getCurrentUserId();
-        return findActiveCustomerByIdAndUser(id, userId);
+        Long companyId = currentUserService.getCurrentCompanyId();
+
+        return findActiveCustomerByIdAndCompany(id, companyId);
     }
 
-    private Customer findActiveCustomerByIdAndUser(Long id, Long userId) {
-        return customerRepository.findByIdAndUserIdAndActiveTrue(id, userId)
+    Customer findActiveCustomerByIdAndCompany(Long id, Long companyId) {
+        return customerRepository
+                .findByIdAndCompanyIdAndActiveTrue(id, companyId)
                 .orElseThrow(() -> new NotFoundException("Cliente não encontrado"));
+    }
+
+    @Transactional(readOnly = true)
+    public List<CustomerDropdownResponse> findAllDropdown() {
+        Long companyId = currentUserService.getCurrentCompanyId();
+
+        return customerRepository
+                .findAllByCompanyIdOrderByCompanyNameAsc(companyId)
+                .stream()
+                .map(customer -> new CustomerDropdownResponse(
+                        customer.getId(),
+                        customer.getName(),
+                        customer.getCompanyName(),
+                        customer.getPostalCode(),
+                        customer.getStreet(),
+                        customer.getNumber(),
+                        customer.getComplement(),
+                        customer.getNeighborhood(),
+                        customer.getCity(),
+                        customer.getState(),
+                        customer.getActive()
+                ))
+                .toList();
+    }
+
+    public Customer findCustomerByIdAndCurrentUser(Long id) {
+        Long companyId = currentUserService.getCurrentCompanyId();
+
+        return customerRepository
+                .findByIdAndCompanyId(id, companyId)
+                .orElseThrow(() ->
+                        new NotFoundException("Cliente não encontrado")
+                );
     }
 
     private CustomerResponse toResponse(Customer customer) {
@@ -104,6 +155,13 @@ public class CustomerService {
                 customer.getId(),
                 customer.getName(),
                 customer.getCompanyName(),
+                customer.getPostalCode(),
+                customer.getStreet(),
+                customer.getNumber(),
+                customer.getComplement(),
+                customer.getNeighborhood(),
+                customer.getCity(),
+                customer.getState(),
                 customer.getDocument(),
                 customer.getEmail(),
                 customer.getPhone(),
@@ -112,29 +170,5 @@ public class CustomerService {
                 customer.getCreatedAt(),
                 customer.getUpdatedAt()
         );
-    }
-
-    @Transactional(readOnly = true)
-    public List<CustomerDropdownResponse> findAllDropdown() {
-        Long userId = currentUserService.getCurrentUserId();
-
-        return customerRepository.findAllByUserIdOrderByNameAsc(userId)
-                .stream()
-                .map(customer -> new CustomerDropdownResponse(
-                        customer.getId(),
-                        customer.getName(),
-                        customer.getCompanyName(),
-                        customer.getActive()
-                ))
-                .toList();
-    }
-
-    public Customer findCustomerByIdAndCurrentUser(Long id) {
-        Long userId = currentUserService.getCurrentUserId();
-
-        return customerRepository.findByIdAndUserId(id, userId)
-                .orElseThrow(() ->
-                        new NotFoundException("Cliente não encontrado")
-                );
     }
 }

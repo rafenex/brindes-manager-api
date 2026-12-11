@@ -6,10 +6,12 @@ import lombok.Getter;
 public enum OrderStatus {
 
     BUDGET("Orçamento"),
+    SENT("Enviado"),
     APPROVED("Aprovado"),
     IN_PRODUCTION("Em produção"),
     DELIVERED("Entregue"),
-    CANCELED("Cancelado");
+    CANCELED("Cancelado"),
+    PAID("Pago");
 
     private final String description;
 

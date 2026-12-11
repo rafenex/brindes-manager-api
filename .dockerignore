@@ -1,0 +1,12 @@
+.git
+Dockerfile*
+.dockerignore
+target/
+node_modules/
+coverage/
+*.log*
+.env*
+.idea/
+.vscode/
+*.pem
+**/application-local.properties

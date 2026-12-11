@@ -4,75 +4,67 @@ import br.com.rafael.brindesmanager.dto.request.LoginRequest;
 import br.com.rafael.brindesmanager.dto.request.RegisterRequest;
 import br.com.rafael.brindesmanager.dto.response.AuthResponse;
 import br.com.rafael.brindesmanager.entity.AppUser;
-import br.com.rafael.brindesmanager.enums.UserRole;
-import br.com.rafael.brindesmanager.exception.BusinessException;
-import br.com.rafael.brindesmanager.repository.AppUserRepository;
 import br.com.rafael.brindesmanager.security.CustomUserDetails;
 import br.com.rafael.brindesmanager.security.JwtService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.AuthenticationManager;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.DisabledException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.util.Locale;
 
 @Service
 @RequiredArgsConstructor
 public class AuthService {
 
-    private final AppUserRepository appUserRepository;
-    private final PasswordEncoder passwordEncoder;
     private final AuthenticationManager authenticationManager;
     private final JwtService jwtService;
+    private final LoginProtectionService loginProtectionService;
 
-    @Transactional
     public AuthResponse register(RegisterRequest request) {
-        if (appUserRepository.existsByEmailIgnoreCase(request.email())) {
-            throw new BusinessException("Já existe um usuário com esse e-mail");
-        }
-
-        AppUser user = AppUser.builder()
-                .name(request.name())
-                .email(request.email())
-                .password(passwordEncoder.encode(request.password()))
-                .role(UserRole.USER)
-                .build();
-
-        AppUser savedUser = appUserRepository.save(user);
-
-        CustomUserDetails userDetails = new CustomUserDetails(savedUser);
-        String token = jwtService.generateToken(userDetails);
-
-        return new AuthResponse(
-                token,
-                savedUser.getId(),
-                savedUser.getName(),
-                savedUser.getEmail(),
-                savedUser.getRole().name()
+        throw new ResponseStatusException(
+                HttpStatus.FORBIDDEN,
+                "Cadastro público desabilitado. O acesso ao sistema é exclusivo por convite."
         );
     }
 
-    @Transactional(readOnly = true)
-    public AuthResponse login(LoginRequest request) {
-        authenticationManager.authenticate(
-                new UsernamePasswordAuthenticationToken(
-                        request.email(),
-                        request.password()
-                )
-        );
+    public AuthResponse login(LoginRequest request, String clientIp) {
+        String normalizedEmail = request.email() == null ? "" : request.email().trim().toLowerCase(Locale.ROOT);
+        loginProtectionService.verifyNotBlocked(normalizedEmail, clientIp);
 
-        AppUser user = appUserRepository.findByEmailIgnoreCaseAndActiveTrue(request.email())
-                .orElseThrow(() -> new BusinessException("E-mail ou senha inválidos"));
+        try {
+            var authentication = authenticationManager.authenticate(
+                    new UsernamePasswordAuthenticationToken(
+                            normalizedEmail,
+                            request.password()
+                    )
+            );
 
-        CustomUserDetails userDetails = new CustomUserDetails(user);
-        String token = jwtService.generateToken(userDetails);
+            CustomUserDetails userDetails = (CustomUserDetails) authentication.getPrincipal();
+            AppUser user = userDetails.getUser();
+            loginProtectionService.recordSuccess(user.getId());
+            String token = jwtService.generateToken(userDetails);
 
-        return new AuthResponse(
-                token,
-                user.getId(),
-                user.getName(),
-                user.getEmail(),
-                user.getRole().name()
-        );
+            return new AuthResponse(
+                    token,
+                    user.getId(),
+                    user.getName(),
+                    user.getEmail(),
+                    user.getRole().name()
+            );
+        } catch (DisabledException ex) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Conta pendente de confirmação de e-mail ou desativada."
+            );
+        } catch (AuthenticationException ex) {
+            loginProtectionService.recordFailure(normalizedEmail, clientIp);
+            throw new BadCredentialsException("E-mail ou senha inválidos", ex);
+        }
     }
 }

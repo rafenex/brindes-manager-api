@@ -1,14 +1,13 @@
 package br.com.rafael.brindesmanager.service;
 
+import br.com.rafael.brindesmanager.dto.request.CreateProductRequest;
 import br.com.rafael.brindesmanager.dto.request.ProductRequest;
 import br.com.rafael.brindesmanager.dto.response.ProductDropdownResponse;
 import br.com.rafael.brindesmanager.dto.response.ProductResponse;
-import br.com.rafael.brindesmanager.entity.Category;
-import br.com.rafael.brindesmanager.entity.Product;
-import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
-import br.com.rafael.brindesmanager.repository.ProductRepository;
+import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,123 +18,79 @@ import java.util.List;
 @RequiredArgsConstructor
 public class ProductService {
 
-    private final ProductRepository productRepository;
-    private final CategoryService categoryService;
+    private final ManualProductService manualProducts;
+    private final CurrentUserService currentUser;
+    private final CategoryService categories;
+    private final JdbcTemplate jdbc;
+
+    private static final String XBZ_PRODUCT = """
+            from catalog_variants v
+            join catalog_products p on p.id = v.product_id and p.source = 'XBZ'
+            join catalog_company_variants cv on cv.variant_id = v.id and not cv.hidden
+            """;
 
     @Transactional
-    public ProductResponse create(ProductRequest request) {
-        if (productRepository.existsByReferenceIgnoreCase(request.reference())) {
-            throw new BusinessException("Já existe um produto com essa referência");
-        }
-
-        Category category = categoryService.findActiveCategoryById(request.categoryId());
-
-        Product product = Product.builder()
-                .reference(request.reference())
-                .name(request.name())
-                .description(request.description())
-                .basePrice(request.basePrice())
-                .category(category)
-                .build();
-
-        Product savedProduct = productRepository.save(product);
-
-        return toResponse(savedProduct);
+    public ProductResponse create(CreateProductRequest request) {
+        return manualProducts.create(request);
     }
 
     @Transactional(readOnly = true)
     public List<ProductResponse> findAll(Long categoryId) {
-        List<Product> products;
-
-        if (categoryId != null) {
-            products = productRepository.findAllByCategoryIdAndActiveTrueOrderByNameAsc(categoryId);
-        } else {
-            products = productRepository.findAllByActiveTrueOrderByNameAsc();
-        }
-
-        return products.stream()
-                .map(this::toResponse)
-                .toList();
+        return manualProducts.findAll(categoryId);
     }
 
     @Transactional(readOnly = true)
     public ProductResponse findById(Long id) {
-        Product product = findActiveProductById(id);
-        return toResponse(product);
+        long company = currentUser.getCurrentCompanyId();
+        var products = jdbc.query("""
+                select v.id, coalesce(v.reference, p.reference) as reference,
+                       coalesce(v.name, p.name, p.reference) as name,
+                       v.description, cv.source_price, p.active, c.id as category_id, cp.supplier_id,
+                       c.name as category_name, p.created_at::timestamp, p.updated_at::timestamp
+                """ + XBZ_PRODUCT + """
+                join catalog_company_products cp on cp.product_id = p.id and cp.company_id = cv.company_id
+                left join categories c on c.id = cp.category_id and c.company_id = cp.company_id
+                where cv.company_id = ? and v.id = ?
+                """, (rs, row) -> new ProductResponse(rs.getLong("id"), rs.getString("reference"),
+                rs.getString("name"), rs.getString("description"), rs.getBigDecimal("source_price"),
+                rs.getBoolean("active"), rs.getObject("category_id", Long.class), rs.getString("category_name"),
+                rs.getObject("created_at", LocalDateTime.class), rs.getObject("updated_at", LocalDateTime.class),
+                "XBZ", rs.getLong("supplier_id")), company, id);
+        return products.isEmpty() ? manualProducts.findById(id) : products.getFirst();
+    }
+
+    @Transactional
+    public void updateXbzCategory(long variantId, Long categoryId) {
+        long company = currentUser.getCurrentCompanyId();
+        if (categoryId != null) {
+            categories.lockActiveCategory(categoryId);
+        }
+        int updated = jdbc.update("""
+                update catalog_company_products cp
+                set category_id = ?, category_overridden = true, updated_at = now()
+                where cp.company_id = ? and cp.product_id = (
+                    select p.id
+                """ + XBZ_PRODUCT + """
+                    where cv.company_id = cp.company_id and v.id = ?
+                )
+                """, categoryId, company, variantId);
+        if (updated == 0) {
+            throw new NotFoundException("Produto não encontrado");
+        }
     }
 
     @Transactional
     public ProductResponse update(Long id, ProductRequest request) {
-        Product product = findActiveProductById(id);
-
-        boolean referenceChanged = !product.getReference().equalsIgnoreCase(request.reference());
-
-        if (referenceChanged && productRepository.existsByReferenceIgnoreCase(request.reference())) {
-            throw new BusinessException("Já existe um produto com essa referência");
-        }
-
-        Category category = categoryService.findByCategoryId(request.categoryId());
-
-        product.setReference(request.reference());
-        product.setName(request.name());
-        product.setDescription(request.description());
-        product.setBasePrice(request.basePrice());
-        product.setCategory(category);
-        product.setUpdatedAt(LocalDateTime.now());
-
-        Product updatedProduct = productRepository.save(product);
-
-        return toResponse(updatedProduct);
+        return manualProducts.update(id, request);
     }
 
     @Transactional
     public void delete(Long id) {
-        Product product = findActiveProductById(id);
-        product.setActive(false);
-        product.setUpdatedAt(LocalDateTime.now());
-        productRepository.save(product);
-    }
-
-    public Product findActiveProductById(Long id) {
-        return productRepository.findByIdAndActiveTrue(id)
-                .orElseThrow(() -> new NotFoundException("Produto não encontrado"));
-    }
-
-    private ProductResponse toResponse(Product product) {
-        return new ProductResponse(
-                product.getId(),
-                product.getReference(),
-                product.getName(),
-                product.getDescription(),
-                product.getBasePrice(),
-                product.getActive(),
-                product.getCategory().getId(),
-                product.getCategory().getName(),
-                product.getCreatedAt(),
-                product.getUpdatedAt()
-        );
+        manualProducts.delete(id);
     }
 
     @Transactional(readOnly = true)
     public List<ProductDropdownResponse> findAllDropdown() {
-        return productRepository.findAllByOrderByNameAsc()
-                .stream()
-                .map(product -> new ProductDropdownResponse(
-                        product.getId(),
-                        product.getReference(),
-                        product.getName(),
-                        product.getBasePrice(),
-                        product.getActive()
-                ))
-                .toList();
+        return manualProducts.findAllDropdown();
     }
-
-    public Product findByProductId(Long id) {
-        return productRepository.findById(id)
-                .orElseThrow(() ->
-                        new NotFoundException("Produto não encontrado")
-                );
-    }
-
-
 }
