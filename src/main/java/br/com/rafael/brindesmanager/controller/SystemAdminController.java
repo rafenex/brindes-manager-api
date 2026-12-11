@@ -45,6 +45,15 @@ public class SystemAdminController {
         return systemAdminService.inviteAdminForCompany(companyId, request);
     }
 
+    public record UpdateCompanyCodeRequest(String code) {}
+
+    @PatchMapping("/companies/{companyId}/code")
+    public SystemCompanyResponse updateCompanyCode(
+            @PathVariable Long companyId,
+            @RequestBody UpdateCompanyCodeRequest request) {
+        return systemAdminService.updateCompanyCode(companyId, request == null ? null : request.code());
+    }
+
     @PostMapping("/invitations/{id}/resend")
     public InvitationResponse resendAdminInvitation(@PathVariable Long id) {
         return systemAdminService.resendAdminInvitation(id);

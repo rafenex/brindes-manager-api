@@ -37,6 +37,10 @@ services:
       postgres:
         condition: service_healthy
 
+    env_file:
+      - path: .env
+        required: false
+
     environment:
       SERVER_PORT: 8080
       SERVER_FORWARD_HEADERS_STRATEGY: framework

@@ -21,6 +21,9 @@ public class Company {
     @Column(nullable = false, length = 150)
     private String name;
 
+    @Column(length = 32)
+    private String code;
+
     @Column(nullable = false)
     private Boolean active;
 

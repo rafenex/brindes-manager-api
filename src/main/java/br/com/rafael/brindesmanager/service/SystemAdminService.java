@@ -9,6 +9,7 @@ import br.com.rafael.brindesmanager.entity.AppUser;
 import br.com.rafael.brindesmanager.entity.Company;
 import br.com.rafael.brindesmanager.enums.InvitationStatus;
 import br.com.rafael.brindesmanager.enums.UserRole;
+import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.repository.AppUserRepository;
 import br.com.rafael.brindesmanager.repository.CompanyRepository;
@@ -32,6 +33,7 @@ public class SystemAdminService {
     private final UserInvitationRepository invitationRepository;
     private final CurrentUserService currentUserService;
     private final InvitationService invitationService;
+    private final XbzSupplierBootstrap xbzSupplierBootstrap;
 
     @Transactional(readOnly = true)
     public List<SystemCompanyResponse> listCompanies() {
@@ -47,9 +49,14 @@ public class SystemAdminService {
     public CompanyWithInviteResponse createCompanyAndInviteAdmin(CreateCompanyWithAdminInviteRequest request) {
         AppUser actor = requireSuperAdmin();
 
+        String normalizedCode = normalizeAndValidateCode(request.companyCode(), null);
         Company company = companyRepository.save(Company.builder()
                 .name(request.companyName().trim())
+                .code(normalizedCode)
                 .build());
+        if (normalizedCode != null) {
+            xbzSupplierBootstrap.provisionConfiguredCompanies();
+        }
 
         InvitationResponse invitation = invitationService.createInvitation(
                 actor, company, request.adminEmail(), UserRole.ADMIN);
@@ -75,6 +82,20 @@ public class SystemAdminService {
     }
 
     @Transactional
+    public SystemCompanyResponse updateCompanyCode(Long companyId, String rawCode) {
+        requireSuperAdmin();
+        Company company = companyRepository.findById(companyId)
+                .orElseThrow(() -> new NotFoundException("Empresa não encontrada"));
+        String normalizedCode = normalizeAndValidateCode(rawCode, companyId);
+        company.setCode(normalizedCode);
+        Company saved = companyRepository.save(company);
+        if (normalizedCode != null) {
+            xbzSupplierBootstrap.provisionConfiguredCompanies();
+        }
+        return toCompanyResponse(saved, LocalDateTime.now());
+    }
+
+    @Transactional
     public InvitationResponse resendAdminInvitation(Long invitationId) {
         AppUser actor = requireSuperAdmin();
         return invitationService.resendInvitation(actor, invitationId, true);
@@ -88,6 +109,22 @@ public class SystemAdminService {
         return actor;
     }
 
+    private String normalizeAndValidateCode(String rawCode, Long currentCompanyId) {
+        String normalized = CompanyIntegrationEnvResolver.normalizeCode(rawCode);
+        if (rawCode != null && !rawCode.isBlank() && normalized == null) {
+            throw new BusinessException("Código da empresa inválido. Use de 2 a 32 caracteres (A-Z, 0-9 ou _).");
+        }
+        if (normalized != null) {
+            boolean duplicated = currentCompanyId == null
+                    ? companyRepository.existsByCodeIgnoreCase(normalized)
+                    : companyRepository.existsByCodeIgnoreCaseAndIdNot(normalized, currentCompanyId);
+            if (duplicated) {
+                throw new BusinessException("Já existe outra empresa cadastrada com o código " + normalized);
+            }
+        }
+        return normalized;
+    }
+
     private SystemCompanyResponse toCompanyResponse(Company company, LocalDateTime now) {
         long userCount = appUserRepository.countByCompanyIdAndDeletedAtIsNull(company.getId());
         long pendingAdminInvites = invitationRepository.countByCompanyIdAndRoleAndStatusAndExpiresAtAfter(
@@ -95,6 +132,7 @@ public class SystemAdminService {
         return new SystemCompanyResponse(
                 company.getId(),
                 company.getName(),
+                company.getCode(),
                 userCount,
                 pendingAdminInvites,
                 company.getCreatedAt()

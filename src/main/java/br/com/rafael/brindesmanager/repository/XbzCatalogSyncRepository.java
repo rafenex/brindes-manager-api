@@ -1,5 +1,6 @@
 package br.com.rafael.brindesmanager.repository;
 
+import br.com.rafael.brindesmanager.service.CompanyIntegrationEnvResolver;
 import br.com.rafael.brindesmanager.service.NotificationService;
 import br.com.rafael.brindesmanager.service.NotificationService.RemovedCatalogSummary;
 import br.com.rafael.brindesmanager.service.NotificationService.StockTransition;
@@ -63,21 +64,33 @@ public class XbzCatalogSyncRepository {
             """;
 
     private final JdbcTemplate jdbc;
+    private final CompanyIntegrationEnvResolver envResolver;
     private final XbzCatalogWriteRepository catalog;
 
     @Value("${app.xbz.catalog.timeout-seconds}")
     private int catalogTimeoutSeconds;
 
     public List<Target> configuredTargets() {
-        return jdbc.query("""
-                select s.company_id, s.id
+        List<Target> candidates = jdbc.query("""
+                select s.company_id, s.id,
+                       exists (
+                           select 1 from xbz_settings x where x.supplier_id = s.id and x.company_id = s.company_id
+                       ) as has_db_settings
                 from suppliers s
+                join companies c on c.id = s.company_id and c.active = true
                 where s.active and s.integration_type = 'XBZ'
-                    and exists (
-                        select 1 from xbz_settings x where x.supplier_id = s.id and x.company_id = s.company_id
-                    )
                 order by s.company_id
-                """, (row, index) -> new Target(row.getLong("company_id"), row.getLong("id")));
+                """, (row, index) -> {
+            long companyId = row.getLong("company_id");
+            long supplierId = row.getLong("id");
+            boolean hasDb = row.getBoolean("has_db_settings");
+            var env = envResolver.resolveXbz(companyId);
+            if (env.managedByServer()) {
+                return env.complete() ? new Target(companyId, supplierId) : null;
+            }
+            return hasDb ? new Target(companyId, supplierId) : null;
+        });
+        return candidates.stream().filter(java.util.Objects::nonNull).toList();
     }
 
     public boolean acquire(long company, UUID attempt) {
