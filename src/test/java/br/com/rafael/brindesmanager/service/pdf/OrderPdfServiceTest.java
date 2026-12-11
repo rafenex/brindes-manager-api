@@ -134,6 +134,85 @@ class OrderPdfServiceTest {
         assertThatThrownBy(() -> service.generateOrderPdf(8L)).isInstanceOf(NotFoundException.class);
     }
 
+    @Test
+    void embedsComposedImageWhenLogoAppliedAndFallsBackToVariantPhotoOtherwise() throws Exception {
+        byte[] composedPng = createSolidPng(java.awt.Color.RED);
+        byte[] variantPng = createSolidPng(java.awt.Color.BLUE);
+        java.util.List<String> requestedUrls = new java.util.ArrayList<>();
+
+        OrderPdfService pdfService = new OrderPdfService(orders) {
+            @Override
+            protected byte[] downloadImageBytes(String rawUrl) {
+                requestedUrls.add(rawUrl);
+                if ("https://cdn.example.test/composed-pen.png".equals(rawUrl)) {
+                    return composedPng;
+                }
+                if ("https://cdn.example.test/blue-pen.png".equals(rawUrl)) {
+                    return variantPng;
+                }
+                return null;
+            }
+        };
+
+        CatalogProduct product = CatalogProduct.builder().name("Caneta Azul").reference("PEN-AZ").source("MANUAL").build();
+        CatalogVariant variant = CatalogVariant.builder()
+                .id(42L)
+                .product(product)
+                .name("Caneta Azul")
+                .reference("PEN-AZ")
+                .imageUrl("https://cdn.example.test/blue-pen.png")
+                .build();
+
+        order.addItem(OrderItem.builder()
+                .catalogVariant(variant)
+                .productReference("PEN-AZ")
+                .productName("Caneta Azul")
+                .quantity(100)
+                .unitPrice(BigDecimal.valueOf(5))
+                .totalPrice(BigDecimal.valueOf(500))
+                .composedImageUrl("https://cdn.example.test/composed-pen.png")
+                .logoImageUrl("https://cdn.example.test/logo.png")
+                .logoPosX(0.5)
+                .logoPosY(0.5)
+                .logoScale(0.35)
+                .logoRotation(15.0)
+                .logoRemoveWhiteBg(true)
+                .build());
+
+        order.addItem(OrderItem.builder()
+                .catalogVariant(variant)
+                .productReference("PEN-AZ")
+                .productName("Caneta Azul")
+                .quantity(50)
+                .unitPrice(BigDecimal.valueOf(5))
+                .totalPrice(BigDecimal.valueOf(250))
+                .build());
+
+        when(orders.findActiveOrderByIdAndCurrentUser(8L)).thenReturn(order);
+        byte[] pdfBytes = pdfService.generateOrderPdf(8L);
+
+        assertThat(pdfBytes).isNotEmpty();
+        assertThat(requestedUrls).containsExactly(
+                "https://cdn.example.test/composed-pen.png",
+                "https://cdn.example.test/blue-pen.png"
+        );
+        try (PdfReader reader = new PdfReader(pdfBytes)) {
+            String text = new PdfTextExtractor(reader).getTextFromPage(1).replaceAll("\\s+", " ");
+            assertThat(text).contains("Foto Ref. Produto");
+        }
+    }
+
+    private static byte[] createSolidPng(java.awt.Color color) throws Exception {
+        java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(12, 12, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        java.awt.Graphics2D g = image.createGraphics();
+        g.setColor(color);
+        g.fillRect(0, 0, 12, 12);
+        g.dispose();
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", out);
+        return out.toByteArray();
+    }
+
     private String generatedText() throws Exception {
         when(orders.findActiveOrderByIdAndCurrentUser(8L)).thenReturn(order);
         PdfReader reader = new PdfReader(service.generateOrderPdf(8L));

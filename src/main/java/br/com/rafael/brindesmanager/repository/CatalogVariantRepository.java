@@ -32,4 +32,20 @@ public interface CatalogVariantRepository extends JpaRepository<CatalogVariant, 
             where cv.company_id = :company and v.id = :id
             """, nativeQuery = true)
     OrderLabel orderLabel(long company, long id);
+
+    @Query(value = """
+            select coalesce(
+                case when cv.simple and cp.image_urls is not null then cp.image_urls->>0
+                     when cv.image_urls is null then v.image_url
+                     else cv.image_urls->>0 end,
+                v.image_url,
+                cp.image_urls->>0
+            )
+            from catalog_variants v
+            join catalog_products p on p.id = v.product_id
+            join catalog_company_products cp on cp.product_id = p.id and cp.company_id = :company
+            join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
+            where v.id = :id and (p.source = 'XBZ' or p.owner_company_id = :company)
+            """, nativeQuery = true)
+    Optional<String> resolvePrimaryImageUrl(long company, long id);
 }

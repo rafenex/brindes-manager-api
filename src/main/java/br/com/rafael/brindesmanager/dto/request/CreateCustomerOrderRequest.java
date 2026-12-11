@@ -27,10 +27,35 @@ public record CreateCustomerOrderRequest(
     public record Item(Long productId, String productDraftKey,
                        @NotNull @Min(1) Integer quantity,
                        @DecimalMin("0.01") BigDecimal unitPrice,
-                       @Size(max = 500) String customDescription) {
+                       @Size(max = 500) String customDescription,
+                       @Size(max = 2048) String composedImageUrl,
+                       @Size(max = 2048) String logoImageUrl,
+                       @DecimalMin("-0.5") @DecimalMax("1.5") Double logoPosX,
+                       @DecimalMin("-0.5") @DecimalMax("1.5") Double logoPosY,
+                       @DecimalMin("0.02") @DecimalMax("3.0") Double logoScale,
+                       @DecimalMin("-360.0") @DecimalMax("360.0") Double logoRotation,
+                       Boolean logoRemoveWhiteBg) {
+        public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice, String customDescription) {
+            this(productId, productDraftKey, quantity, unitPrice, customDescription,
+                    null, null, null, null, null, null, null);
+        }
+
         @AssertTrue(message = "Escolha um produto existente ou um rascunho")
         public boolean isProductSelectionValid() {
             return exclusive(productId, productDraftKey);
+        }
+
+        @AssertTrue(message = "URLs de personalização de logo devem usar http ou https")
+        public boolean isLogoUrlsValid() {
+            return isOptionalHttpUrl(composedImageUrl) && isOptionalHttpUrl(logoImageUrl);
+        }
+
+        private static boolean isOptionalHttpUrl(String value) {
+            if (value == null || value.isBlank()) {
+                return true;
+            }
+            String trimmed = value.trim().toLowerCase();
+            return trimmed.startsWith("http://") || trimmed.startsWith("https://");
         }
     }
 

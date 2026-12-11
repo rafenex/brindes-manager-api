@@ -51,6 +51,7 @@ class OrderStatusMvcIntegrationTest {
     @MockitoBean JwtService jwtService;
     @MockitoBean CustomUserDetailsService userDetailsService;
     @MockitoBean OrderPdfService pdfService;
+    @MockitoBean br.com.rafael.brindesmanager.service.ImageStorageService imageStorageService;
     @MockitoBean org.springframework.jdbc.core.JdbcTemplate jdbc;
 
     @ParameterizedTest

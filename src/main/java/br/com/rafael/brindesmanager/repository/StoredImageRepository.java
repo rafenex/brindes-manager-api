@@ -13,6 +13,8 @@ public interface StoredImageRepository extends JpaRepository<StoredImage, Long> 
 
     Optional<StoredImage> findByIdAndCompanyIdAndDeletedAtIsNull(Long id, Long companyId);
 
+    Optional<StoredImage> findFirstByCompanyIdAndPublicUrlAndDeletedAtIsNull(Long companyId, String publicUrl);
+
     List<StoredImage> findAllByCompanyIdAndPublicUrlInAndDeletedAtIsNull(Long companyId, Collection<String> publicUrls);
 
     @Query("select coalesce(sum(i.sizeBytes), 0) from StoredImage i where i.deletedAt is null")
