@@ -24,6 +24,36 @@ public class Company {
     @Column(length = 32)
     private String code;
 
+    @Column(name = "public_domain", length = 255)
+    private String publicDomain;
+
+    @Column(name = "public_primary_color", length = 7)
+    private String publicPrimaryColor;
+
+    @Column(name = "public_secondary_color", length = 7)
+    private String publicSecondaryColor;
+
+    @Column(name = "public_tagline", length = 160)
+    private String publicTagline;
+
+    @Column(name = "public_whatsapp", length = 30)
+    private String publicWhatsapp;
+
+    @Column(name = "public_instagram_url", length = 255)
+    private String publicInstagramUrl;
+
+    @Column(name = "public_facebook_url", length = 255)
+    private String publicFacebookUrl;
+
+    @Column(name = "public_linkedin_url", length = 255)
+    private String publicLinkedinUrl;
+
+    @Column(name = "public_website_url", length = 255)
+    private String publicWebsiteUrl;
+
+    @Column(name = "public_business_hours", length = 160)
+    private String publicBusinessHours;
+
     @Column(nullable = false)
     private Boolean active;
 

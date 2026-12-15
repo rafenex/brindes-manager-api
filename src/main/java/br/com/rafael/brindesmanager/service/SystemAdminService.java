@@ -50,9 +50,11 @@ public class SystemAdminService {
         AppUser actor = requireSuperAdmin();
 
         String normalizedCode = normalizeAndValidateCode(request.companyCode(), null);
+        String normalizedDomain = normalizeAndValidatePublicDomain(request.publicDomain(), null);
         Company company = companyRepository.save(Company.builder()
                 .name(request.companyName().trim())
                 .code(normalizedCode)
+                .publicDomain(normalizedDomain)
                 .build());
         if (normalizedCode != null) {
             xbzSupplierBootstrap.provisionConfiguredCompanies();
@@ -96,6 +98,17 @@ public class SystemAdminService {
     }
 
     @Transactional
+    public SystemCompanyResponse updatePublicDomain(Long companyId, String rawDomain) {
+        requireSuperAdmin();
+        Company company = companyRepository.findById(companyId)
+                .orElseThrow(() -> new NotFoundException("Empresa não encontrada"));
+        String normalizedDomain = normalizeAndValidatePublicDomain(rawDomain, companyId);
+        company.setPublicDomain(normalizedDomain);
+        Company saved = companyRepository.save(company);
+        return toCompanyResponse(saved, LocalDateTime.now());
+    }
+
+    @Transactional
     public InvitationResponse resendAdminInvitation(Long invitationId) {
         AppUser actor = requireSuperAdmin();
         return invitationService.resendInvitation(actor, invitationId, true);
@@ -125,6 +138,22 @@ public class SystemAdminService {
         return normalized;
     }
 
+    private String normalizeAndValidatePublicDomain(String rawDomain, Long currentCompanyId) {
+        String normalized = PublicDomainNormalizer.normalizeDomain(rawDomain);
+        if (rawDomain != null && !rawDomain.isBlank() && normalized == null) {
+            throw new BusinessException("Domínio público inválido. Informe um domínio válido (ex.: dvrbrindes.com.br ou dvr.localhost).");
+        }
+        if (normalized != null) {
+            boolean duplicated = currentCompanyId == null
+                    ? companyRepository.existsByPublicDomainIgnoreCase(normalized)
+                    : companyRepository.existsByPublicDomainIgnoreCaseAndIdNot(normalized, currentCompanyId);
+            if (duplicated) {
+                throw new BusinessException("Já existe outra empresa cadastrada com o domínio " + normalized);
+            }
+        }
+        return normalized;
+    }
+
     private SystemCompanyResponse toCompanyResponse(Company company, LocalDateTime now) {
         long userCount = appUserRepository.countByCompanyIdAndDeletedAtIsNull(company.getId());
         long pendingAdminInvites = invitationRepository.countByCompanyIdAndRoleAndStatusAndExpiresAtAfter(
@@ -133,6 +162,7 @@ public class SystemAdminService {
                 company.getId(),
                 company.getName(),
                 company.getCode(),
+                company.getPublicDomain(),
                 userCount,
                 pendingAdminInvites,
                 company.getCreatedAt()

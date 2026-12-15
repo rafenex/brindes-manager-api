@@ -1,6 +1,10 @@
 package br.com.rafael.brindesmanager.service;
 
+import br.com.rafael.brindesmanager.dto.OrderItemCustomText;
+import br.com.rafael.brindesmanager.dto.OrderItemCustomizationElement;
 import br.com.rafael.brindesmanager.dto.request.CustomerOrderRequest;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import br.com.rafael.brindesmanager.dto.request.CreateCustomerOrderRequest;
 import br.com.rafael.brindesmanager.dto.request.UpdateOrderStatusRequest;
 import br.com.rafael.brindesmanager.dto.response.CustomerOrderResponse;
@@ -40,6 +44,10 @@ import java.util.function.Function;
 @RequiredArgsConstructor
 public class CustomerOrderService {
 
+    private static final ObjectMapper CUSTOM_TEXTS_MAPPER = new ObjectMapper();
+    private static final TypeReference<List<OrderItemCustomText>> CUSTOM_TEXTS_TYPE = new TypeReference<>() {};
+    private static final TypeReference<List<OrderItemCustomizationElement>> CUSTOMIZATION_ELEMENTS_TYPE = new TypeReference<>() {};
+
     private record Snapshot(String reference, String name) {}
 
     private final CustomerOrderRepository customerOrderRepository;
@@ -54,22 +62,41 @@ public class CustomerOrderService {
 
     @Transactional
     public CustomerOrderResponse create(CreateCustomerOrderRequest request) {
-        return create(request, currentUserService.getCurrentUser(), false, null);
+        return create(request, currentUserService.getCurrentUser(), false, null, "MANUAL");
     }
 
     CustomerOrderResponse createFromQuote(CreateCustomerOrderRequest request, AppUser user, long sourceQuoteId) {
-        return create(request, user, true, sourceQuoteId);
+        return createFromQuote(request, user, sourceQuoteId, "LOJA_INTEGRADA");
     }
 
-    private CustomerOrderResponse create(CreateCustomerOrderRequest request, AppUser user, boolean imported, Long sourceQuoteId) {
+    CustomerOrderResponse createFromQuote(
+            CreateCustomerOrderRequest request,
+            AppUser user,
+            long sourceQuoteId,
+            String origin
+    ) {
+        return create(request, user, true, sourceQuoteId, origin);
+    }
+
+    private CustomerOrderResponse create(
+            CreateCustomerOrderRequest request,
+            AppUser user,
+            boolean imported,
+            Long sourceQuoteId,
+            String origin
+    ) {
         long company = user.getCompany().getId();
         Customer customer = request.customerDraft() != null
                 ? customerService.createCustomer(request.customerDraft(), user)
                 : customerService.findActiveCustomerByIdAndCompany(request.customerId(), company);
 
+        String resolvedOrigin = imported
+                ? (origin != null && !origin.isBlank() ? origin : "LOJA_INTEGRADA")
+                : "MANUAL";
+
         CustomerOrder order = CustomerOrder.builder()
                 .code(nextOrderCode(company))
-                .origin(imported ? "LOJA_INTEGRADA" : "MANUAL")
+                .origin(resolvedOrigin)
                 .unread(false)
                 .sourceQuoteId(sourceQuoteId)
                 .customer(customer)
@@ -176,7 +203,8 @@ public class CustomerOrderService {
     public CustomerOrderResponse findById(Long id) {
         CustomerOrder order = findActiveOrderByIdAndCurrentUser(id);
 
-        String message = "LOJA_INTEGRADA".equals(order.getOrigin()) ? jdbc.query("""
+        boolean fromQuote = "LOJA_INTEGRADA".equals(order.getOrigin()) || "SITE_PROPRIO".equals(order.getOrigin());
+        String message = fromQuote ? jdbc.query("""
                 select nullif(btrim(draft->>'message'),'') from store_quotes where company_id=? and order_id=?
                 """, (row, n) -> row.getString(1), order.getCompany().getId(), id)
                 .stream().filter(Objects::nonNull).findFirst().orElse(null) : null;
@@ -258,8 +286,55 @@ public class CustomerOrderService {
     private void addItem(CustomerOrder order, ManualProductService.ResolvedVariant product,
                          CreateCustomerOrderRequest.Item item, String reference, String name) {
         String composedUrl = normalizeUrl(item.composedImageUrl());
-        String logoUrl = normalizeUrl(item.logoImageUrl());
-        boolean hasLogo = composedUrl != null || logoUrl != null;
+        List<OrderItemCustomizationElement> sanitizedElements = sanitizeCustomizationElements(item.customizationElements());
+
+        String logoUrl;
+        Double logoPosX;
+        Double logoPosY;
+        Double logoScale;
+        Double logoRotation;
+        String whiteBgMode;
+        List<OrderItemCustomText> sanitizedTexts;
+
+        if (!sanitizedElements.isEmpty()) {
+            OrderItemCustomizationElement firstImage = sanitizedElements.stream()
+                    .filter(el -> "IMAGE".equals(el.type()))
+                    .findFirst()
+                    .orElse(null);
+            if (firstImage != null) {
+                logoUrl = firstImage.imageUrl();
+                logoPosX = firstImage.posX();
+                logoPosY = firstImage.posY();
+                logoScale = firstImage.scale();
+                logoRotation = firstImage.rotation();
+                whiteBgMode = resolveWhiteBgMode(firstImage.whiteBgMode(), firstImage.removeWhiteBg());
+            } else {
+                logoUrl = null;
+                logoPosX = null;
+                logoPosY = null;
+                logoScale = null;
+                logoRotation = null;
+                whiteBgMode = "NONE";
+            }
+            sanitizedTexts = sanitizedElements.stream()
+                    .filter(el -> "TEXT".equals(el.type()))
+                    .map(el -> new OrderItemCustomText(
+                            el.id(), el.text(), el.posX(), el.posY(), el.fontSize(), el.color(), el.rotation()))
+                    .toList();
+        } else {
+            logoUrl = normalizeUrl(item.logoImageUrl());
+            sanitizedTexts = sanitizeCustomTexts(item.customTexts());
+            boolean hasLogo = logoUrl != null;
+            whiteBgMode = hasLogo
+                    ? resolveWhiteBgMode(item.logoWhiteBgMode(), item.logoRemoveWhiteBg())
+                    : "NONE";
+            logoPosX = hasLogo ? item.logoPosX() : null;
+            logoPosY = hasLogo ? item.logoPosY() : null;
+            logoScale = hasLogo ? item.logoScale() : null;
+            logoRotation = hasLogo ? item.logoRotation() : null;
+            sanitizedElements = buildLegacyElements(logoUrl, logoPosX, logoPosY, logoScale, logoRotation, whiteBgMode, sanitizedTexts);
+        }
+
         order.addItem(OrderItem.builder()
                 .catalogVariant(product.variant())
                 .productReference(reference)
@@ -270,12 +345,243 @@ public class CustomerOrderService {
                 .customDescription(item.customDescription())
                 .composedImageUrl(composedUrl)
                 .logoImageUrl(logoUrl)
-                .logoPosX(hasLogo ? item.logoPosX() : null)
-                .logoPosY(hasLogo ? item.logoPosY() : null)
-                .logoScale(hasLogo ? item.logoScale() : null)
-                .logoRotation(hasLogo ? item.logoRotation() : null)
-                .logoRemoveWhiteBg(hasLogo && Boolean.TRUE.equals(item.logoRemoveWhiteBg()))
+                .logoPosX(logoPosX)
+                .logoPosY(logoPosY)
+                .logoScale(logoScale)
+                .logoRotation(logoRotation)
+                .logoRemoveWhiteBg(!"NONE".equals(whiteBgMode))
+                .logoWhiteBgMode(whiteBgMode)
+                .customTextsJson(serializeCustomTexts(sanitizedTexts))
+                .customizationElementsJson(serializeCustomizationElements(sanitizedElements))
+                .productRotation(normalizeProductRotation(item.productRotation()))
                 .build());
+    }
+
+    private static int normalizeProductRotation(Integer rotation) {
+        if (rotation == null) {
+            return 0;
+        }
+        int mod = Math.floorMod(rotation, 360);
+        return switch (mod) {
+            case 90, 180, 270 -> mod;
+            default -> 0;
+        };
+    }
+
+    private static List<OrderItemCustomText> sanitizeCustomTexts(List<OrderItemCustomText> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return List.of();
+        }
+        return texts.stream()
+                .filter(Objects::nonNull)
+                .filter(t -> t.text() != null && !t.text().isBlank())
+                .limit(20)
+                .map(t -> new OrderItemCustomText(
+                        t.id() != null && !t.id().isBlank() ? t.id().trim() : null,
+                        t.text().trim(),
+                        t.posX() != null && Double.isFinite(t.posX()) ? Math.max(-0.5, Math.min(1.5, t.posX())) : 0.5,
+                        t.posY() != null && Double.isFinite(t.posY()) ? Math.max(-0.5, Math.min(1.5, t.posY())) : 0.72,
+                        t.fontSize() != null && Double.isFinite(t.fontSize()) ? Math.max(0.015, Math.min(0.40, t.fontSize())) : 0.055,
+                        t.color() != null && t.color().matches("^#[0-9A-Fa-f]{6}$") ? t.color() : "#111827",
+                        t.rotation() != null && Double.isFinite(t.rotation()) ? Math.max(-360.0, Math.min(360.0, t.rotation())) : 0.0
+                ))
+                .toList();
+    }
+
+    private static String serializeCustomTexts(List<OrderItemCustomText> texts) {
+        if (texts == null || texts.isEmpty()) {
+            return null;
+        }
+        try {
+            return CUSTOM_TEXTS_MAPPER.writeValueAsString(texts);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private static List<OrderItemCustomText> parseCustomTexts(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<OrderItemCustomText> parsed = CUSTOM_TEXTS_MAPPER.readValue(json, CUSTOM_TEXTS_TYPE);
+            return parsed == null ? List.of() : parsed;
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private static List<OrderItemCustomizationElement> sanitizeCustomizationElements(
+            List<OrderItemCustomizationElement> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return List.of();
+        }
+        List<OrderItemCustomizationElement> result = new java.util.ArrayList<>();
+        int imageCount = 0;
+        int textCount = 0;
+        int seq = 0;
+        for (OrderItemCustomizationElement el : elements) {
+            if (el == null || el.type() == null) {
+                continue;
+            }
+            String type = el.type().trim().toUpperCase();
+            if ("IMAGE".equals(type)) {
+                String url = normalizeUrl(el.imageUrl());
+                if (url == null) {
+                    continue;
+                }
+                if (++imageCount > 5) {
+                    throw new BusinessException("Cada personalização aceita no máximo 5 imagens.");
+                }
+                seq++;
+                String id = el.id() != null && !el.id().isBlank() ? el.id().trim() : "img-" + seq;
+                String fileName = el.fileName() != null && !el.fileName().isBlank()
+                        ? (el.fileName().trim().length() > 255 ? el.fileName().trim().substring(0, 255) : el.fileName().trim())
+                        : null;
+                String mode = resolveWhiteBgMode(el.whiteBgMode(), el.removeWhiteBg());
+                result.add(new OrderItemCustomizationElement(
+                        id,
+                        "IMAGE",
+                        url,
+                        fileName,
+                        clamp(el.posX(), -0.5, 1.5, 0.5),
+                        clamp(el.posY(), -0.5, 1.5, 0.5),
+                        clamp(el.scale(), 0.02, 3.0, 0.35),
+                        clamp(el.rotation(), -360.0, 360.0, 0.0),
+                        !"NONE".equals(mode),
+                        mode,
+                        null,
+                        null,
+                        null
+                ));
+            } else if ("TEXT".equals(type)) {
+                if (el.text() == null || el.text().isBlank()) {
+                    continue;
+                }
+                if (++textCount > 20) {
+                    throw new BusinessException("Cada personalização aceita no máximo 20 textos.");
+                }
+                seq++;
+                String id = el.id() != null && !el.id().isBlank() ? el.id().trim() : "txt-" + seq;
+                String trimmedText = el.text().trim();
+                if (trimmedText.length() > 120) {
+                    trimmedText = trimmedText.substring(0, 120);
+                }
+                result.add(new OrderItemCustomizationElement(
+                        id,
+                        "TEXT",
+                        null,
+                        null,
+                        clamp(el.posX(), -0.5, 1.5, 0.5),
+                        clamp(el.posY(), -0.5, 1.5, 0.72),
+                        null,
+                        clamp(el.rotation(), -360.0, 360.0, 0.0),
+                        null,
+                        null,
+                        trimmedText,
+                        clamp(el.fontSize(), 0.015, 0.40, 0.055),
+                        el.color() != null && el.color().matches("^#[0-9A-Fa-f]{6}$") ? el.color() : "#111827",
+                        el.fontFamily() != null && !el.fontFamily().isBlank()
+                                ? (el.fontFamily().trim().length() > 80 ? el.fontFamily().trim().substring(0, 80) : el.fontFamily().trim())
+                                : null
+                ));
+            }
+        }
+        return result;
+    }
+
+    private static List<OrderItemCustomizationElement> buildLegacyElements(
+            String logoUrl,
+            Double logoPosX,
+            Double logoPosY,
+            Double logoScale,
+            Double logoRotation,
+            String whiteBgMode,
+            List<OrderItemCustomText> texts) {
+        List<OrderItemCustomizationElement> result = new java.util.ArrayList<>();
+        if (logoUrl != null && !logoUrl.isBlank()) {
+            String mode = resolveWhiteBgMode(whiteBgMode, null);
+            result.add(new OrderItemCustomizationElement(
+                    "img-1",
+                    "IMAGE",
+                    logoUrl,
+                    null,
+                    clamp(logoPosX, -0.5, 1.5, 0.5),
+                    clamp(logoPosY, -0.5, 1.5, 0.5),
+                    clamp(logoScale, 0.02, 3.0, 0.35),
+                    clamp(logoRotation, -360.0, 360.0, 0.0),
+                    !"NONE".equals(mode),
+                    mode,
+                    null,
+                    null,
+                    null
+            ));
+        }
+        if (texts != null) {
+            int idx = 1;
+            for (OrderItemCustomText t : texts) {
+                if (t == null || t.text() == null || t.text().isBlank()) {
+                    continue;
+                }
+                result.add(new OrderItemCustomizationElement(
+                        t.id() != null && !t.id().isBlank() ? t.id().trim() : "txt-" + idx,
+                        "TEXT",
+                        null,
+                        null,
+                        clamp(t.posX(), -0.5, 1.5, 0.5),
+                        clamp(t.posY(), -0.5, 1.5, 0.72),
+                        null,
+                        clamp(t.rotation(), -360.0, 360.0, 0.0),
+                        null,
+                        null,
+                        t.text().trim(),
+                        clamp(t.fontSize(), 0.015, 0.40, 0.055),
+                        t.color() != null && t.color().matches("^#[0-9A-Fa-f]{6}$") ? t.color() : "#111827"
+                ));
+                idx++;
+            }
+        }
+        return result;
+    }
+
+    private static String serializeCustomizationElements(List<OrderItemCustomizationElement> elements) {
+        if (elements == null || elements.isEmpty()) {
+            return null;
+        }
+        try {
+            return CUSTOM_TEXTS_MAPPER.writeValueAsString(elements);
+        } catch (Exception ex) {
+            return null;
+        }
+    }
+
+    private static List<OrderItemCustomizationElement> parseCustomizationElements(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<OrderItemCustomizationElement> parsed = CUSTOM_TEXTS_MAPPER.readValue(json, CUSTOMIZATION_ELEMENTS_TYPE);
+            return parsed == null ? List.of() : parsed;
+        } catch (Exception ex) {
+            return List.of();
+        }
+    }
+
+    private static double clamp(Double value, double min, double max, double fallback) {
+        if (value == null || !Double.isFinite(value)) {
+            return fallback;
+        }
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static String resolveWhiteBgMode(String mode, Boolean legacyRemoveWhiteBg) {
+        if (mode != null && !mode.isBlank()) {
+            String normalized = mode.trim().toUpperCase();
+            if ("BACKGROUND".equals(normalized) || "ALL_WHITE".equals(normalized) || "NONE".equals(normalized)) {
+                return normalized;
+            }
+        }
+        return Boolean.TRUE.equals(legacyRemoveWhiteBg) ? "BACKGROUND" : "NONE";
     }
 
     private static String normalizeUrl(String value) {
@@ -293,6 +599,11 @@ public class CustomerOrderService {
             }
             if (item.getLogoImageUrl() != null && !item.getLogoImageUrl().isBlank()) {
                 urls.add(item.getLogoImageUrl().trim());
+            }
+            for (OrderItemCustomizationElement el : parseCustomizationElements(item.getCustomizationElementsJson())) {
+                if ("IMAGE".equals(el.type()) && el.imageUrl() != null && !el.imageUrl().isBlank()) {
+                    urls.add(el.imageUrl().trim());
+                }
             }
         }
         return urls;
@@ -481,6 +792,20 @@ public class CustomerOrderService {
     private OrderItemResponse toItemResponse(OrderItem item, Map<Long, String> variantImages) {
         CatalogVariant variant = item.getCatalogVariant();
         String variantImageUrl = variantImages.getOrDefault(variant.getId(), variant.getImageUrl());
+        String whiteBgMode = resolveWhiteBgMode(item.getLogoWhiteBgMode(), item.getLogoRemoveWhiteBg());
+        List<OrderItemCustomText> customTexts = parseCustomTexts(item.getCustomTextsJson());
+        List<OrderItemCustomizationElement> elements = parseCustomizationElements(item.getCustomizationElementsJson());
+        if (elements.isEmpty()) {
+            elements = buildLegacyElements(
+                    item.getLogoImageUrl(),
+                    item.getLogoPosX(),
+                    item.getLogoPosY(),
+                    item.getLogoScale(),
+                    item.getLogoRotation(),
+                    whiteBgMode,
+                    customTexts
+            );
+        }
         return new OrderItemResponse(
                 item.getId(),
                 variant.getId(),
@@ -497,7 +822,11 @@ public class CustomerOrderService {
                 item.getLogoPosY(),
                 item.getLogoScale(),
                 item.getLogoRotation(),
-                Boolean.TRUE.equals(item.getLogoRemoveWhiteBg())
+                Boolean.TRUE.equals(item.getLogoRemoveWhiteBg()),
+                whiteBgMode,
+                customTexts,
+                normalizeProductRotation(item.getProductRotation()),
+                elements
         );
     }
 }

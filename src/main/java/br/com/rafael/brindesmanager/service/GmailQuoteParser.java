@@ -1,5 +1,7 @@
 package br.com.rafael.brindesmanager.service;
 
+import br.com.rafael.brindesmanager.dto.OrderItemCustomText;
+import br.com.rafael.brindesmanager.dto.OrderItemCustomizationElement;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.web.util.HtmlUtils;
 
@@ -15,8 +17,70 @@ import java.util.Map;
 import java.util.regex.Pattern;
 
 public final class GmailQuoteParser {
-    public record Line(String name, String sku, String variation, Integer quantity, BigDecimal unitPrice, BigDecimal total,
-                Long variantId) {}
+    public record Line(
+            String name,
+            String sku,
+            String variation,
+            Integer quantity,
+            BigDecimal unitPrice,
+            BigDecimal total,
+            Long variantId,
+            String composedImageUrl,
+            String logoImageUrl,
+            Double logoPosX,
+            Double logoPosY,
+            Double logoScale,
+            Double logoRotation,
+            Boolean logoRemoveWhiteBg,
+            String logoWhiteBgMode,
+            List<OrderItemCustomText> customTexts,
+            Integer productRotation,
+            List<OrderItemCustomizationElement> customizationElements
+    ) {
+        public Line(String name, String sku, String variation, Integer quantity, BigDecimal unitPrice, BigDecimal total,
+                    Long variantId) {
+            this(name, sku, variation, quantity, unitPrice, total, variantId,
+                    null, null, null, null, null, null, null, null, null, null, null);
+        }
+
+        public Line(String name, String sku, String variation, Integer quantity, BigDecimal unitPrice, BigDecimal total,
+                    Long variantId, String composedImageUrl, String logoImageUrl,
+                    Double logoPosX, Double logoPosY, Double logoScale, Double logoRotation,
+                    Boolean logoRemoveWhiteBg) {
+            this(name, sku, variation, quantity, unitPrice, total, variantId,
+                    composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
+                    logoRemoveWhiteBg, null, null, null, null);
+        }
+
+        public Line(String name, String sku, String variation, Integer quantity, BigDecimal unitPrice, BigDecimal total,
+                    Long variantId, String composedImageUrl, String logoImageUrl,
+                    Double logoPosX, Double logoPosY, Double logoScale, Double logoRotation,
+                    Boolean logoRemoveWhiteBg, String logoWhiteBgMode) {
+            this(name, sku, variation, quantity, unitPrice, total, variantId,
+                    composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
+                    logoRemoveWhiteBg, logoWhiteBgMode, null, null, null);
+        }
+
+        public Line(String name, String sku, String variation, Integer quantity, BigDecimal unitPrice, BigDecimal total,
+                    Long variantId, String composedImageUrl, String logoImageUrl,
+                    Double logoPosX, Double logoPosY, Double logoScale, Double logoRotation,
+                    Boolean logoRemoveWhiteBg, String logoWhiteBgMode,
+                    List<OrderItemCustomText> customTexts) {
+            this(name, sku, variation, quantity, unitPrice, total, variantId,
+                    composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
+                    logoRemoveWhiteBg, logoWhiteBgMode, customTexts, null, null);
+        }
+
+        public Line(String name, String sku, String variation, Integer quantity, BigDecimal unitPrice, BigDecimal total,
+                    Long variantId, String composedImageUrl, String logoImageUrl,
+                    Double logoPosX, Double logoPosY, Double logoScale, Double logoRotation,
+                    Boolean logoRemoveWhiteBg, String logoWhiteBgMode,
+                    List<OrderItemCustomText> customTexts, Integer productRotation) {
+            this(name, sku, variation, quantity, unitPrice, total, variantId,
+                    composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
+                    logoRemoveWhiteBg, logoWhiteBgMode, customTexts, productRotation, null);
+        }
+    }
     public record Draft(String name, String document, String email, String phone, String postalCode, String message,
                  BigDecimal total, List<Line> items) {
         @Override public String toString() { return "Store quote draft"; }
@@ -228,7 +292,10 @@ public final class GmailQuoteParser {
         String name = item.name().substring(0, suffix.start()).strip();
         if (name.contains("\n")) name = name.lines().filter(line -> !line.isBlank()).findFirst().orElse(name).strip();
         return new Line(name, item.sku(), suffix.group(1).replaceAll("\\s+", " ").strip(),
-                item.quantity(), item.unitPrice(), item.total(), item.variantId());
+                item.quantity(), item.unitPrice(), item.total(), item.variantId(),
+                item.composedImageUrl(), item.logoImageUrl(), item.logoPosX(), item.logoPosY(),
+                item.logoScale(), item.logoRotation(), item.logoRemoveWhiteBg(), item.logoWhiteBgMode(),
+                item.customTexts(), item.productRotation(), item.customizationElements());
     }
 
     private static String key(String value) {

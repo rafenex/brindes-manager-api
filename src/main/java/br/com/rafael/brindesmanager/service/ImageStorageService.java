@@ -252,10 +252,38 @@ public class ImageStorageService {
                         select 1 from order_items oi
                         join customer_orders co on co.id = oi.order_id
                         where co.active
-                          and (oi.composed_image_url = ? or oi.logo_image_url = ?)
+                          and (
+                              oi.composed_image_url = ?
+                              or oi.logo_image_url = ?
+                              or (
+                                  oi.customization_elements is not null
+                                  and oi.customization_elements <> ''
+                                  and exists (
+                                      select 1 from jsonb_array_elements(oi.customization_elements::jsonb) el
+                                      where el->>'imageUrl' = ?
+                                  )
+                              )
+                          )
+                    )
+                    or exists(
+                        select 1 from store_quotes sq
+                        where sq.draft is not null
+                          and exists (
+                              select 1 from jsonb_array_elements(coalesce(sq.draft->'items', '[]'::jsonb)) item
+                              where item->>'composedImageUrl' = ?
+                                 or item->>'logoImageUrl' = ?
+                                 or exists (
+                                     select 1 from jsonb_array_elements(coalesce(item->'customizationElements', '[]'::jsonb)) el
+                                     where el->>'imageUrl' = ?
+                                 )
+                          )
+                    )
+                    or exists(
+                        select 1 from company_site_banners b
+                        where b.image_url = ?
                     )
                 )
-                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
+                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
         return Boolean.TRUE.equals(referenced);
     }
 

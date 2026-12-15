@@ -32,6 +32,9 @@ public class Category {
     @Column(length = 255)
     private String description;
 
+    @Column(name = "image_url", columnDefinition = "text")
+    private String imageUrl;
+
     @Column(nullable = false)
     private Boolean active;
 

@@ -7,12 +7,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.math.BigDecimal;
 import java.sql.Timestamp;
 import java.time.Instant;
 
 @Service
 @RequiredArgsConstructor
 public class OwnSitePublicationService {
+
+    public record PublishRequest(BigDecimal salePrice, Boolean updatePrice) {}
 
     public record Response(Long productId, boolean ownSitePublished, Instant ownSitePublishedAt) {}
 
@@ -22,18 +25,41 @@ public class OwnSitePublicationService {
 
     @Transactional
     public Response publish(long companyId, long productId) {
+        return publish(companyId, productId, null);
+    }
+
+    @Transactional
+    public Response publish(long companyId, long productId, PublishRequest request) {
         Target target = loadTarget(companyId, productId);
         if (!target.active()) {
             throw new BusinessException("Apenas produtos ativos podem ser publicados no site próprio");
         }
-        Timestamp publishedAt = jdbc.queryForObject("""
-                update catalog_company_products
-                set own_site_published = true,
-                    own_site_published_at = coalesce(own_site_published_at, now()),
-                    updated_at = now()
-                where company_id = ? and product_id = ?
-                returning own_site_published_at
-                """, Timestamp.class, companyId, productId);
+        Timestamp publishedAt;
+        if (request != null && Boolean.TRUE.equals(request.updatePrice())) {
+            BigDecimal salePrice = request.salePrice();
+            if (salePrice != null && salePrice.signum() < 0) {
+                throw new BusinessException("O preço de venda não pode ser negativo");
+            }
+            publishedAt = jdbc.queryForObject("""
+                    update catalog_company_products
+                    set sale_price = ?,
+                        markup_percent = case when ?::numeric is null then null else markup_percent end,
+                        own_site_published = true,
+                        own_site_published_at = coalesce(own_site_published_at, now()),
+                        updated_at = now()
+                    where company_id = ? and product_id = ?
+                    returning own_site_published_at
+                    """, Timestamp.class, salePrice, salePrice, companyId, productId);
+        } else {
+            publishedAt = jdbc.queryForObject("""
+                    update catalog_company_products
+                    set own_site_published = true,
+                        own_site_published_at = coalesce(own_site_published_at, now()),
+                        updated_at = now()
+                    where company_id = ? and product_id = ?
+                    returning own_site_published_at
+                    """, Timestamp.class, companyId, productId);
+        }
         return new Response(productId, true, publishedAt == null ? null : publishedAt.toInstant());
     }
 

@@ -65,4 +65,18 @@ public class OrderItem {
     @Builder.Default
     @Column(name = "logo_remove_white_bg", nullable = false)
     private Boolean logoRemoveWhiteBg = Boolean.FALSE;
+
+    @Builder.Default
+    @Column(name = "logo_white_bg_mode", nullable = false, length = 20)
+    private String logoWhiteBgMode = "NONE";
+
+    @Column(name = "custom_texts", columnDefinition = "text")
+    private String customTextsJson;
+
+    @Column(name = "customization_elements", columnDefinition = "text")
+    private String customizationElementsJson;
+
+    @Builder.Default
+    @Column(name = "product_rotation", nullable = false)
+    private Integer productRotation = 0;
 }

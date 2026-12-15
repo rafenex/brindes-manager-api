@@ -7,6 +7,7 @@ import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
 @RestController
@@ -17,10 +18,12 @@ public class OwnSitePublicationController {
     private final OwnSitePublicationService ownSitePublicationService;
 
     @PostMapping("/api/catalog/{productId}/site-proprio/publicar")
-    public ResponseEntity<OwnSitePublicationService.Response> publish(@PathVariable long productId) {
+    public ResponseEntity<OwnSitePublicationService.Response> publish(
+            @PathVariable long productId,
+            @RequestBody(required = false) OwnSitePublicationService.PublishRequest request) {
         return ResponseEntity.ok()
                 .cacheControl(CacheControl.noStore())
-                .body(ownSitePublicationService.publish(currentUser.getCurrentCompanyId(), productId));
+                .body(ownSitePublicationService.publish(currentUser.getCurrentCompanyId(), productId, request));
     }
 
     @PostMapping("/api/catalog/{productId}/site-proprio/retirar")

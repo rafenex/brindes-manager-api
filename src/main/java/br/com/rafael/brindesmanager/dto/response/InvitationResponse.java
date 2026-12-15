@@ -12,6 +12,21 @@ public record InvitationResponse(
         boolean expired,
         LocalDateTime createdAt,
         LocalDateTime expiresAt,
-        LocalDateTime acceptedAt
+        LocalDateTime acceptedAt,
+        String invitationLink
 ) {
+    public InvitationResponse(
+            Long id,
+            String email,
+            Long companyId,
+            String companyName,
+            String role,
+            String status,
+            boolean expired,
+            LocalDateTime createdAt,
+            LocalDateTime expiresAt,
+            LocalDateTime acceptedAt
+    ) {
+        this(id, email, companyId, companyName, role, status, expired, createdAt, expiresAt, acceptedAt, null);
+    }
 }

@@ -36,6 +36,21 @@ public class CompanyService {
         company.setAddress(request.address());
         company.setEmail(request.email());
         company.setPhone(request.phone());
+        if (request.publicPrimaryColor() != null) {
+            if (request.publicPrimaryColor().isBlank()) {
+                company.setPublicPrimaryColor(null);
+            } else {
+                String normalizedColor = PublicDomainNormalizer.normalizeHexColor(request.publicPrimaryColor());
+                if (normalizedColor == null) {
+                    throw new BusinessException("Cor principal inválida. Utilize o formato hexadecimal #RRGGBB (ex.: #1E3A8A).");
+                }
+                company.setPublicPrimaryColor(normalizedColor);
+            }
+        }
+        if (request.publicTagline() != null) {
+            String trimmedTagline = request.publicTagline().trim();
+            company.setPublicTagline(trimmedTagline.isEmpty() ? null : trimmedTagline);
+        }
 
         Company updatedCompany = companyRepository.save(company);
         return toResponse(updatedCompany);
@@ -130,7 +145,10 @@ public class CompanyService {
                 company.getEmail(),
                 company.getPhone(),
                 hasLogo,
-                logoUrl
+                logoUrl,
+                company.getPublicDomain(),
+                company.getPublicPrimaryColor(),
+                company.getPublicTagline()
         );
     }
 }

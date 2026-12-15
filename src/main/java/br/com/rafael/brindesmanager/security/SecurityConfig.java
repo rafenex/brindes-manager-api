@@ -46,6 +46,8 @@ public class SecurityConfig {
                                 "/api/auth/register",
                                 "/api/auth/login",
                                 "/api/auth/invitations/**",
+                                "/api/public/catalog/**",
+                                "/api/public/storage/**",
                                 "/actuator/**",
                                 "/v3/api-docs/**",
                                 "/swagger-ui/**",
@@ -67,6 +69,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.DELETE, "/api/products/*/instagram-posts/*").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers("/api/instagram-post-scenarios", "/api/instagram-post-scenarios/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers("/api/suppliers/*/xbz", "/api/suppliers/*/xbz/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
+                        .requestMatchers("/api/my-site", "/api/my-site/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers(HttpMethod.PUT, "/api/company/me/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers(HttpMethod.DELETE, "/api/company/me/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .anyRequest().authenticated()
@@ -126,9 +129,24 @@ public class SecurityConfig {
                 List.of("*")
         );
 
+        CorsConfiguration publicCatalogCors = new CorsConfiguration();
+        publicCatalogCors.setAllowedOriginPatterns(
+                List.of("http://localhost:*", "http://*.localhost:*", "https://*")
+        );
+        publicCatalogCors.setAllowedMethods(List.of("GET", "POST", "OPTIONS"));
+        publicCatalogCors.setAllowedHeaders(List.of("*"));
+
         UrlBasedCorsConfigurationSource source =
                 new UrlBasedCorsConfigurationSource();
 
+        source.registerCorsConfiguration(
+                "/api/public/catalog/**",
+                publicCatalogCors
+        );
+        source.registerCorsConfiguration(
+                "/api/public/storage/**",
+                publicCatalogCors
+        );
         source.registerCorsConfiguration(
                 "/**",
                 configuration

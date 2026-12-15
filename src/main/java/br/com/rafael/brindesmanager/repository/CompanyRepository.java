@@ -17,4 +17,10 @@ public interface CompanyRepository extends JpaRepository<Company, Long> {
     boolean existsByCodeIgnoreCase(String code);
 
     boolean existsByCodeIgnoreCaseAndIdNot(String code, Long id);
+
+    Optional<Company> findByPublicDomainIgnoreCaseAndActiveTrue(String publicDomain);
+
+    boolean existsByPublicDomainIgnoreCase(String publicDomain);
+
+    boolean existsByPublicDomainIgnoreCaseAndIdNot(String publicDomain, Long id);
 }

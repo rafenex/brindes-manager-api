@@ -37,14 +37,17 @@ public class StoreQuoteService {
     private final NotificationService notifications;
 
     public record Summary(long id, String subject, OffsetDateTime receivedAt, String status, Long orderId, String pendingReason) {}
-    public record Quote(long id, String subject, String sender, OffsetDateTime receivedAt, String status,
+    public record Quote(long id, String subject, String sender, String origin, OffsetDateTime receivedAt, String status,
                         Long orderId, String original, Draft draft, Long matchedCustomerId, String pendingReason) {
         @Override public String toString() { return "Store quote #" + id; }
     }
+    public record PublicSiteQuoteCreated(long quoteId, String protocol, OffsetDateTime receivedAt) {}
+
     public record QuoteSummary(
             long id,
             String subject,
             String sender,
+            String origin,
             String customerName,
             String customerEmail,
             String customerPhone,
@@ -61,6 +64,7 @@ public class StoreQuoteService {
             long id,
             String subject,
             String sender,
+            String origin,
             OffsetDateTime receivedAt,
             boolean unread,
             String status,
@@ -138,9 +142,87 @@ public class StoreQuoteService {
         // Intencionalmente sem conversão automática após separação de Orçamentos e Pedidos (036).
     }
 
+    @Transactional
+    public PublicSiteQuoteCreated createFromPublicSite(
+            long companyId,
+            String customerName,
+            String customerEmail,
+            String customerPhone,
+            String customerCompany,
+            String customerDocument,
+            String notes,
+            List<Line> lines,
+            BigDecimal estimatedTotal) {
+        String displayName = (customerCompany != null && !customerCompany.isBlank())
+                ? customerName.trim() + " (" + customerCompany.trim() + ")"
+                : customerName.trim();
+        String message = (notes == null || notes.isBlank()) ? null : notes.trim();
+        Draft draft = new Draft(
+                displayName,
+                (customerDocument == null || customerDocument.isBlank()) ? null : customerDocument.trim(),
+                customerEmail.trim(),
+                customerPhone.trim(),
+                null,
+                message,
+                estimatedTotal,
+                lines
+        );
+
+        StringBuilder originalText = new StringBuilder();
+        originalText.append("Origem: Site próprio\n");
+        originalText.append("Cliente: ").append(displayName).append("\n");
+        originalText.append("E-mail: ").append(customerEmail.trim()).append("\n");
+        originalText.append("Telefone/WhatsApp: ").append(customerPhone.trim()).append("\n");
+        if (customerDocument != null && !customerDocument.isBlank()) {
+            originalText.append("Documento: ").append(customerDocument.trim()).append("\n");
+        }
+        if (message != null) {
+            originalText.append("Observações: ").append(message).append("\n");
+        }
+        originalText.append("\nItens solicitados:\n");
+        for (Line line : lines) {
+            originalText.append("- ").append(line.quantity()).append("x ").append(line.name());
+            if (line.sku() != null && !line.sku().isBlank()) {
+                originalText.append(" (Ref. ").append(line.sku()).append(")");
+            }
+            if (line.variation() != null && !line.variation().isBlank()) {
+                originalText.append(" [").append(line.variation()).append("]");
+            }
+            originalText.append(line.unitPrice() != null ? " — Valor estimado: R$ " + line.unitPrice() : " — Sob consulta");
+            if (line.composedImageUrl() != null || line.logoImageUrl() != null
+                    || (line.customTexts() != null && !line.customTexts().isEmpty())) {
+                originalText.append(" [Personalizado]");
+            }
+            originalText.append("\n");
+        }
+
+        OffsetDateTime receivedAt = OffsetDateTime.now(ZoneOffset.UTC);
+        String messageId = "site-" + java.util.UUID.randomUUID();
+        String subject = "Solicitação pelo Site Próprio — " + customerName.trim();
+
+        Long quoteId = jdbc.queryForObject("""
+                insert into store_quotes(company_id, mailbox, message_id, origin, subject, sender, received_at, original, draft, unread)
+                values (?, 'site-proprio', ?, 'SITE_PROPRIO', ?, ?, ?, ?, ?::jsonb, true)
+                returning id
+                """, Long.class,
+                companyId,
+                messageId,
+                subject,
+                customerEmail.trim(),
+                receivedAt,
+                originalText.toString(),
+                mapper.valueToTree(draft).toString());
+
+        long id = Objects.requireNonNull(quoteId);
+        if (notifications != null) {
+            notifications.notifyNewQuoteReceived(companyId, id, displayName);
+        }
+        return new PublicSiteQuoteCreated(id, "ORC-" + id, receivedAt);
+    }
+
     public List<QuoteSummary> listQuotes(long company, boolean unreadOnly, int page) {
         return jdbc.query("""
-                select q.id, q.subject, q.sender, q.received_at, q.unread, q.status, q.order_id,
+                select q.id, q.subject, q.sender, q.origin, q.received_at, q.unread, q.status, q.order_id,
                        o.code as order_code, q.pending_reason, q.draft
                 from store_quotes q
                 left join customer_orders o on o.id = q.order_id and o.company_id = q.company_id and o.active
@@ -163,7 +245,7 @@ public class StoreQuoteService {
 
     public QuoteDetail getQuoteDetail(long company, long id) {
         return jdbc.query("""
-                select q.id, q.subject, q.sender, q.received_at, q.unread, q.status, q.order_id,
+                select q.id, q.subject, q.sender, q.origin, q.received_at, q.unread, q.status, q.order_id,
                        o.code as order_code, q.original, q.draft, q.pending_reason
                 from store_quotes q
                 left join customer_orders o on o.id = q.order_id and o.company_id = q.company_id and o.active
@@ -245,7 +327,23 @@ public class StoreQuoteService {
             BigDecimal unitPrice = (item.unitPrice() != null && item.unitPrice().signum() >= 0)
                     ? item.unitPrice() : null;
             return new CreateCustomerOrderRequest.Item(
-                    item.variantId(), null, item.quantity(), unitPrice, item.variation());
+                    item.variantId(),
+                    null,
+                    item.quantity(),
+                    unitPrice,
+                    item.variation(),
+                    item.composedImageUrl(),
+                    item.logoImageUrl(),
+                    item.logoPosX(),
+                    item.logoPosY(),
+                    item.logoScale(),
+                    item.logoRotation(),
+                    item.logoRemoveWhiteBg(),
+                    item.logoWhiteBgMode(),
+                    item.customTexts(),
+                    item.productRotation(),
+                    item.customizationElements()
+            );
         }).toList();
 
         var request = new CreateCustomerOrderRequest(customerId, customerDraft, null, items, List.of(), List.of());
@@ -254,7 +352,10 @@ public class StoreQuoteService {
                     "Os dados obrigatórios do cliente ou dos itens do orçamento estão incompletos.");
         }
 
-        CustomerOrderResponse order = orders.createFromQuote(request, actor, id);
+        String orderOrigin = "SITE_PROPRIO".equalsIgnoreCase(quote.origin())
+                ? "SITE_PROPRIO"
+                : "LOJA_INTEGRADA";
+        CustomerOrderResponse order = orders.createFromQuote(request, actor, id, orderOrigin);
         jdbc.update("""
                 update store_quotes
                 set status = 'CONVERTED', order_id = ?, unread = false, pending_reason = null
@@ -300,6 +401,7 @@ public class StoreQuoteService {
                 rs.getLong("id"),
                 rs.getString("subject"),
                 rs.getString("sender"),
+                rs.getString("origin"),
                 draft.name(),
                 draft.email(),
                 draft.phone(),
@@ -320,6 +422,7 @@ public class StoreQuoteService {
                 rs.getLong("id"),
                 rs.getString("subject"),
                 rs.getString("sender"),
+                rs.getString("origin"),
                 rs.getObject("received_at", OffsetDateTime.class),
                 rs.getBoolean("unread"),
                 rs.getString("status"),
@@ -339,9 +442,26 @@ public class StoreQuoteService {
         var lines = input.stream().map(GmailQuoteParser::recoverVariation).map(item -> {
             var match = source.items().stream().filter(original -> !blank(item.sku())
                     && item.sku().equalsIgnoreCase(original.sku())).findFirst().orElse(null);
-            return new Line(item.name(), item.sku(), prefer(item.variation(), match == null ? null : match.variation()),
-                    item.quantity(), item.unitPrice(), item.total(),
-                    item.variantId() == null ? matchSku(candidates, item.sku()) : item.variantId());
+            return new Line(
+                    item.name(),
+                    item.sku(),
+                    prefer(item.variation(), match == null ? null : match.variation()),
+                    item.quantity(),
+                    item.unitPrice(),
+                    item.total(),
+                    item.variantId() == null ? matchSku(candidates, item.sku()) : item.variantId(),
+                    item.composedImageUrl(),
+                    item.logoImageUrl(),
+                    item.logoPosX(),
+                    item.logoPosY(),
+                    item.logoScale(),
+                    item.logoRotation(),
+                    item.logoRemoveWhiteBg(),
+                    item.logoWhiteBgMode(),
+                    item.customTexts(),
+                    item.productRotation(),
+                    item.customizationElements()
+            );
         }).toList();
         return new Draft(prefer(source.email() != null && saved.name() != null && saved.name().contains(source.email())
                 ? source.name() : saved.name(), source.name()), prefer(saved.document(), source.document()),
@@ -387,13 +507,14 @@ public class StoreQuoteService {
         var quote = jdbc.query("select * from store_quotes where company_id=? and id=?" + (lock ? " for update" : ""),
                 this::row, company, id).stream().findFirst().orElseThrow(() -> new NotFoundException("Orçamento não encontrado."));
         if (lock) return quote;
-        return new Quote(id, quote.subject(), quote.sender(), quote.receivedAt(), quote.status(), quote.orderId(),
+        return new Quote(id, quote.subject(), quote.sender(), quote.origin(), quote.receivedAt(), quote.status(), quote.orderId(),
                 GmailQuoteParser.displayOriginal(quote.original()), quote.draft(), matchCustomer(company, quote.draft()),
                 quote.pendingReason());
     }
 
     private Quote row(ResultSet row, int n) throws SQLException {
         return new Quote(row.getLong("id"), row.getString("subject"), row.getString("sender"),
+                row.getString("origin"),
                 row.getObject("received_at", OffsetDateTime.class), row.getString("status"),
                 row.getObject("order_id", Long.class), row.getString("original"),
                 parseDraft(row.getString("draft")), null, row.getString("pending_reason"));

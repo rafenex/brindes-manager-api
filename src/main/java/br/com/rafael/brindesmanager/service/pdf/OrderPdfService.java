@@ -5,11 +5,12 @@ import br.com.rafael.brindesmanager.entity.Customer;
 import br.com.rafael.brindesmanager.entity.CustomerOrder;
 import br.com.rafael.brindesmanager.entity.OrderItem;
 import br.com.rafael.brindesmanager.service.CustomerOrderService;
+import br.com.rafael.brindesmanager.service.ObjectStorageClient;
 import com.lowagie.text.*;
 import com.lowagie.text.pdf.PdfPCell;
 import com.lowagie.text.pdf.PdfPTable;
 import com.lowagie.text.pdf.PdfWriter;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.awt.Color;
@@ -25,10 +26,20 @@ import java.util.Map;
 import java.util.Objects;
 
 @Service
-@RequiredArgsConstructor
 public class OrderPdfService {
 
     private final CustomerOrderService customerOrderService;
+    private final ObjectStorageClient objectStorageClient;
+
+    public OrderPdfService(CustomerOrderService customerOrderService) {
+        this(customerOrderService, null);
+    }
+
+    @Autowired
+    public OrderPdfService(CustomerOrderService customerOrderService, ObjectStorageClient objectStorageClient) {
+        this.customerOrderService = customerOrderService;
+        this.objectStorageClient = objectStorageClient;
+    }
 
     private static final Locale PT_BR = new Locale("pt", "BR");
     private static final DateTimeFormatter DATE_TIME_FORMATTER =
@@ -111,6 +122,12 @@ public class OrderPdfService {
     protected byte[] downloadImageBytes(String rawUrl) {
         if (rawUrl == null || rawUrl.isBlank()) {
             return null;
+        }
+        if (objectStorageClient != null) {
+            var local = objectStorageClient.readLocalObject(rawUrl);
+            if (local.isPresent() && local.get().length > 0) {
+                return local.get();
+            }
         }
         try {
             var client = java.net.http.HttpClient.newBuilder()

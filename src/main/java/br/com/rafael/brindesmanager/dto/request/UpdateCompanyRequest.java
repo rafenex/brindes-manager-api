@@ -18,6 +18,15 @@ public record UpdateCompanyRequest(
         String email,
 
         @Size(max = 30, message = "O telefone deve ter no máximo 30 caracteres")
-        String phone
+        String phone,
+
+        @Size(max = 7, message = "A cor principal deve estar no formato hexadecimal #RRGGBB")
+        String publicPrimaryColor,
+
+        @Size(max = 160, message = "O slogan do catálogo deve ter no máximo 160 caracteres")
+        String publicTagline
 ) {
+    public UpdateCompanyRequest(String name, String address, String email, String phone) {
+        this(name, address, email, phone, null, null);
+    }
 }
