@@ -20,14 +20,38 @@ public record OrderItemCustomizationElement(
         @Size(max = 120) String text,
         @DecimalMin("0.015") @DecimalMax("0.40") Double fontSize,
         @Pattern(regexp = "^#[0-9A-Fa-f]{6}$", message = "Cor do texto inválida") String color,
-        @Size(max = 80) String fontFamily
+        @Size(max = 80) String fontFamily,
+        @DecimalMin("0.0") @DecimalMax("0.95") Double cropX,
+        @DecimalMin("0.0") @DecimalMax("0.95") Double cropY,
+        @DecimalMin("0.05") @DecimalMax("1.0") Double cropW,
+        @DecimalMin("0.05") @DecimalMax("1.0") Double cropH,
+        @Pattern(regexp = "NONE|PHONE|MOBILE|WHATSAPP", message = "Ícone de texto inválido") String leadingIcon
 ) {
+    public OrderItemCustomizationElement(
+            String id, String type, String imageUrl, String fileName,
+            Double posX, Double posY, Double scale, Double rotation,
+            Boolean removeWhiteBg, String whiteBgMode,
+            String text, Double fontSize, String color, String fontFamily,
+            Double cropX, Double cropY, Double cropW, Double cropH) {
+        this(id, type, imageUrl, fileName, posX, posY, scale, rotation,
+                removeWhiteBg, whiteBgMode, text, fontSize, color, fontFamily, cropX, cropY, cropW, cropH, null);
+    }
+
+    public OrderItemCustomizationElement(
+            String id, String type, String imageUrl, String fileName,
+            Double posX, Double posY, Double scale, Double rotation,
+            Boolean removeWhiteBg, String whiteBgMode,
+            String text, Double fontSize, String color, String fontFamily) {
+        this(id, type, imageUrl, fileName, posX, posY, scale, rotation,
+                removeWhiteBg, whiteBgMode, text, fontSize, color, fontFamily, null, null, null, null, null);
+    }
+
     public OrderItemCustomizationElement(
             String id, String type, String imageUrl, String fileName,
             Double posX, Double posY, Double scale, Double rotation,
             Boolean removeWhiteBg, String whiteBgMode,
             String text, Double fontSize, String color) {
         this(id, type, imageUrl, fileName, posX, posY, scale, rotation,
-                removeWhiteBg, whiteBgMode, text, fontSize, color, null);
+                removeWhiteBg, whiteBgMode, text, fontSize, color, null, null, null, null, null, null);
     }
 }

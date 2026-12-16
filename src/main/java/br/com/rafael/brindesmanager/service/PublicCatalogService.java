@@ -293,6 +293,19 @@ public class PublicCatalogService {
                                 fileName = fileName.substring(0, 255);
                             }
                             String mode = resolveWhiteBgMode(el.whiteBgMode(), el.removeWhiteBg());
+                            Double cropX = sanitizeCropCoord(el.cropX(), 0.0, 0.95);
+                            Double cropY = sanitizeCropCoord(el.cropY(), 0.0, 0.95);
+                            Double cropW = sanitizeCropCoord(el.cropW(), 0.05, 1.0);
+                            Double cropH = sanitizeCropCoord(el.cropH(), 0.05, 1.0);
+                            if (cropX == null || cropY == null || cropW == null || cropH == null) {
+                                cropX = null;
+                                cropY = null;
+                                cropW = null;
+                                cropH = null;
+                            } else {
+                                if (cropX + cropW > 1.0) cropW = Math.max(0.05, 1.0 - cropX);
+                                if (cropY + cropH > 1.0) cropH = Math.max(0.05, 1.0 - cropY);
+                            }
                             built.add(new OrderItemCustomizationElement(
                                     elId,
                                     "IMAGE",
@@ -306,7 +319,12 @@ public class PublicCatalogService {
                                     mode,
                                     null,
                                     null,
-                                    null
+                                    null,
+                                    null,
+                                    cropX,
+                                    cropY,
+                                    cropW,
+                                    cropH
                             ));
                         } else if ("TEXT".equals(type)) {
                             if (el.text() == null || el.text().isBlank()) {
@@ -321,6 +339,7 @@ public class PublicCatalogService {
                             if (trimmedText.length() > 120) {
                                 trimmedText = trimmedText.substring(0, 120);
                             }
+                            String icon = sanitizeLeadingIcon(el.leadingIcon());
                             built.add(new OrderItemCustomizationElement(
                                     elId,
                                     "TEXT",
@@ -337,7 +356,12 @@ public class PublicCatalogService {
                                     el.color() != null && el.color().matches("^#[0-9A-Fa-f]{6}$") ? el.color() : "#111827",
                                     el.fontFamily() != null && !el.fontFamily().isBlank()
                                             ? (el.fontFamily().trim().length() > 80 ? el.fontFamily().trim().substring(0, 80) : el.fontFamily().trim())
-                                            : null
+                                            : null,
+                                    null,
+                                    null,
+                                    null,
+                                    null,
+                                    icon
                             ));
                         }
                     }
@@ -581,5 +605,23 @@ public class PublicCatalogService {
                 company.getPublicLinkedinUrl(),
                 company.getPublicWebsiteUrl()
         );
+    }
+
+    private static Double sanitizeCropCoord(Double value, double min, double max) {
+        if (value == null || !Double.isFinite(value)) {
+            return null;
+        }
+        return Math.max(min, Math.min(max, value));
+    }
+
+    private static String sanitizeLeadingIcon(String icon) {
+        if (icon == null || icon.isBlank()) {
+            return null;
+        }
+        String norm = icon.trim().toUpperCase();
+        return switch (norm) {
+            case "PHONE", "MOBILE", "WHATSAPP" -> norm;
+            default -> null;
+        };
     }
 }

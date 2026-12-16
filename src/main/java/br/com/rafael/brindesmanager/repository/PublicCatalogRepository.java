@@ -54,6 +54,19 @@ public class PublicCatalogRepository {
             )
             """;
 
+    private static final String VARIANT_COLOR_KEY = """
+            lower(coalesce(
+                nullif(
+                    concat_ws(' / ',
+                        nullif(btrim(case when cv.edited then cv.color else v.primary_color end), ''),
+                        nullif(btrim(v.secondary_color), '')
+                    ),
+                    ''
+                ),
+                v.id::text
+            ))
+            """;
+
     private static final String PRODUCT_PREVIEW_IMAGES = """
             case
                 when exists (
@@ -66,19 +79,22 @@ public class PublicCatalogRepository {
                 else coalesce((
                     select array_agg(sub.img order by sub.ord_color, sub.ord_id)
                     from (
-                        select distinct on (lower(coalesce(nullif(btrim(case when cv.edited then cv.color else v.primary_color end), ''), v.id::text)))
+                        select distinct on (""" + " " + VARIANT_COLOR_KEY + """
+                        )
                                coalesce(
                                    (select ve from jsonb_array_elements_text(cv.image_urls) as ve
                                     where nullif(btrim(ve), '') is not null limit 1),
                                    nullif(btrim(v.image_url), '')
                                ) as img,
-                               lower(coalesce(case when cv.edited then cv.color else v.primary_color end, '')) as ord_color,
+                               """ + " " + VARIANT_COLOR_KEY + """
+                               as ord_color,
                                v.id as ord_id
                         from catalog_variants v
                         join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
                         where v.product_id = p.id and v.active and not cv.hidden
                           and (nullif(btrim(v.image_url), '') is not null or cv.image_urls is not null)
-                        order by lower(coalesce(nullif(btrim(case when cv.edited then cv.color else v.primary_color end), ''), v.id::text)), v.id
+                        order by""" + " " + VARIANT_COLOR_KEY + """
+                        , v.id
                         limit 4
                     ) sub
                     where sub.img is not null
