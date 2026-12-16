@@ -202,6 +202,64 @@ class OrderPdfServiceTest {
         }
     }
 
+    @Test
+    void rendersGroupedAlternativeQuantitiesInBudgetPdfAndOnlyChosenOptionInApprovedPdf() throws Exception {
+        byte[] composedPng = createSolidPng(java.awt.Color.BLUE);
+        java.util.List<String> requestedUrls = new java.util.ArrayList<>();
+
+        OrderPdfService pdfService = new OrderPdfService(orders) {
+            @Override
+            protected byte[] downloadImageBytes(String rawUrl) {
+                requestedUrls.add(rawUrl);
+                return composedPng;
+            }
+        };
+
+        CatalogProduct product = CatalogProduct.builder().name("Caneta Azul").reference("PEN-AZ").source("MANUAL").build();
+        CatalogVariant variant = CatalogVariant.builder().id(99L).product(product).name("Caneta Azul").reference("PEN-AZ").build();
+
+        OrderItem item = OrderItem.builder()
+                .catalogVariant(variant)
+                .productReference("PEN-AZ")
+                .productName("Caneta Azul")
+                .customDescription("Laser 1 lado")
+                .quantity(100)
+                .composedImageUrl("https://r2.example.test/caneta-com-logo.png")
+                .build();
+        item.addQuantityOption(br.com.rafael.brindesmanager.entity.OrderItemOption.builder()
+                .quantity(100).unitPrice(new BigDecimal("6.00")).totalPrice(new BigDecimal("600.00"))
+                .selected(false).sortOrder(0).build());
+        item.addQuantityOption(br.com.rafael.brindesmanager.entity.OrderItemOption.builder()
+                .quantity(300).unitPrice(new BigDecimal("5.20")).totalPrice(new BigDecimal("1560.00"))
+                .selected(true).sortOrder(1).build());
+        item.addQuantityOption(br.com.rafael.brindesmanager.entity.OrderItemOption.builder()
+                .quantity(500).unitPrice(new BigDecimal("4.50")).totalPrice(new BigDecimal("2250.00"))
+                .selected(false).sortOrder(2).build());
+
+        order.addItem(item);
+        order.setStatus(OrderStatus.BUDGET);
+        order.setTotalAmount(new BigDecimal("1560.00"));
+        when(orders.findActiveOrderByIdAndCurrentUser(8L)).thenReturn(order);
+
+        byte[] budgetPdf = pdfService.generateOrderPdf(8L);
+        assertThat(requestedUrls).containsExactly("https://r2.example.test/caneta-com-logo.png");
+        try (PdfReader reader = new PdfReader(budgetPdf)) {
+            String text = new PdfTextExtractor(reader).getTextFromPage(1).replaceAll("\\s+", " ");
+            assertThat(text).contains("100", "6,00", "600,00", "300 (Escolhida)", "5,20", "1.560,00", "500", "4,50", "2.250,00");
+        }
+
+        // Approved status: PDF renders only the chosen option as a single order row
+        requestedUrls.clear();
+        order.setStatus(OrderStatus.APPROVED);
+        byte[] approvedPdf = pdfService.generateOrderPdf(8L);
+        assertThat(requestedUrls).containsExactly("https://r2.example.test/caneta-com-logo.png");
+        try (PdfReader reader = new PdfReader(approvedPdf)) {
+            String text = new PdfTextExtractor(reader).getTextFromPage(1).replaceAll("\\s+", " ");
+            assertThat(text).contains("300", "5,20", "1.560,00")
+                    .doesNotContain("600,00", "2.250,00", "(Escolhida)");
+        }
+    }
+
     private static byte[] createSolidPng(java.awt.Color color) throws Exception {
         java.awt.image.BufferedImage image = new java.awt.image.BufferedImage(12, 12, java.awt.image.BufferedImage.TYPE_INT_RGB);
         java.awt.Graphics2D g = image.createGraphics();

@@ -26,6 +26,16 @@ public record CreateCustomerOrderRequest(
         categoryDrafts = categoryDrafts == null ? List.of() : categoryDrafts;
     }
 
+    public record QuantityOption(
+            @NotNull(message = "A quantidade da opção é obrigatória")
+            @Min(value = 1, message = "A quantidade da opção deve ser maior que zero")
+            Integer quantity,
+            @DecimalMin(value = "0.01", message = "O preço unitário da opção deve ser maior que zero")
+            BigDecimal unitPrice,
+            Boolean selected
+    ) {
+    }
+
     public record Item(Long productId, String productDraftKey,
                        @NotNull @Min(1) Integer quantity,
                        @DecimalMin("0.01") BigDecimal unitPrice,
@@ -41,10 +51,11 @@ public record CreateCustomerOrderRequest(
                        String logoWhiteBgMode,
                        @Size(max = 20) List<@NotNull @Valid OrderItemCustomText> customTexts,
                        Integer productRotation,
-                       @Size(max = 25) List<@NotNull @Valid OrderItemCustomizationElement> customizationElements) {
+                       @Size(max = 25) List<@NotNull @Valid OrderItemCustomizationElement> customizationElements,
+                       List<@NotNull @Valid QuantityOption> quantityOptions) {
         public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice, String customDescription) {
             this(productId, productDraftKey, quantity, unitPrice, customDescription,
-                    null, null, null, null, null, null, null, null, null, null, null);
+                    null, null, null, null, null, null, null, null, null, null, null, null);
         }
 
         public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice,
@@ -53,7 +64,16 @@ public record CreateCustomerOrderRequest(
                     Boolean logoRemoveWhiteBg) {
             this(productId, productDraftKey, quantity, unitPrice, customDescription,
                     composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
-                    logoRemoveWhiteBg, null, null, null, null);
+                    logoRemoveWhiteBg, null, null, null, null, null);
+        }
+
+        public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice,
+                    String customDescription, String composedImageUrl, String logoImageUrl,
+                    Double logoPosX, Double logoPosY, Double logoScale, Double logoRotation,
+                    Boolean logoRemoveWhiteBg, List<QuantityOption> quantityOptions) {
+            this(productId, productDraftKey, quantity, unitPrice, customDescription,
+                    composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
+                    logoRemoveWhiteBg, null, null, null, null, quantityOptions);
         }
 
         public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice,
@@ -62,7 +82,7 @@ public record CreateCustomerOrderRequest(
                     Boolean logoRemoveWhiteBg, String logoWhiteBgMode) {
             this(productId, productDraftKey, quantity, unitPrice, customDescription,
                     composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
-                    logoRemoveWhiteBg, logoWhiteBgMode, null, null, null);
+                    logoRemoveWhiteBg, logoWhiteBgMode, null, null, null, null);
         }
 
         public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice,
@@ -72,7 +92,7 @@ public record CreateCustomerOrderRequest(
                     List<OrderItemCustomText> customTexts) {
             this(productId, productDraftKey, quantity, unitPrice, customDescription,
                     composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
-                    logoRemoveWhiteBg, logoWhiteBgMode, customTexts, null, null);
+                    logoRemoveWhiteBg, logoWhiteBgMode, customTexts, null, null, null);
         }
 
         public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice,
@@ -82,7 +102,18 @@ public record CreateCustomerOrderRequest(
                     List<OrderItemCustomText> customTexts, Integer productRotation) {
             this(productId, productDraftKey, quantity, unitPrice, customDescription,
                     composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
-                    logoRemoveWhiteBg, logoWhiteBgMode, customTexts, productRotation, null);
+                    logoRemoveWhiteBg, logoWhiteBgMode, customTexts, productRotation, null, null);
+        }
+
+        public Item(Long productId, String productDraftKey, Integer quantity, BigDecimal unitPrice,
+                    String customDescription, String composedImageUrl, String logoImageUrl,
+                    Double logoPosX, Double logoPosY, Double logoScale, Double logoRotation,
+                    Boolean logoRemoveWhiteBg, String logoWhiteBgMode,
+                    List<OrderItemCustomText> customTexts, Integer productRotation,
+                    List<OrderItemCustomizationElement> customizationElements) {
+            this(productId, productDraftKey, quantity, unitPrice, customDescription,
+                    composedImageUrl, logoImageUrl, logoPosX, logoPosY, logoScale, logoRotation,
+                    logoRemoveWhiteBg, logoWhiteBgMode, customTexts, productRotation, customizationElements, null);
         }
 
         @AssertTrue(message = "Escolha um produto existente ou um rascunho")

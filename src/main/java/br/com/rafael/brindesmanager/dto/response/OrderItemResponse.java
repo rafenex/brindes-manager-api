@@ -26,7 +26,8 @@ public record OrderItemResponse(
         String logoWhiteBgMode,
         List<OrderItemCustomText> customTexts,
         Integer productRotation,
-        List<OrderItemCustomizationElement> customizationElements
+        List<OrderItemCustomizationElement> customizationElements,
+        List<OrderItemOptionResponse> quantityOptions
 ) {
     public OrderItemResponse(
             Long id,
@@ -50,7 +51,7 @@ public record OrderItemResponse(
                 customDescription, variantImageUrl, composedImageUrl, logoImageUrl,
                 logoPosX, logoPosY, logoScale, logoRotation, logoRemoveWhiteBg,
                 Boolean.TRUE.equals(logoRemoveWhiteBg) ? "BACKGROUND" : "NONE",
-                List.of(), 0, List.of());
+                List.of(), 0, List.of(), List.of());
     }
 
     public OrderItemResponse(
@@ -77,6 +78,6 @@ public record OrderItemResponse(
         this(id, productId, productReference, productName, quantity, unitPrice, totalPrice,
                 customDescription, variantImageUrl, composedImageUrl, logoImageUrl,
                 logoPosX, logoPosY, logoScale, logoRotation, logoRemoveWhiteBg,
-                logoWhiteBgMode, customTexts, productRotation, List.of());
+                logoWhiteBgMode, customTexts, productRotation, List.of(), List.of());
     }
 }
