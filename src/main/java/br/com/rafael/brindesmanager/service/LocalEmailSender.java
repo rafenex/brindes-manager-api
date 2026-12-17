@@ -20,6 +20,11 @@ public class LocalEmailSender implements EmailSender {
     private static final Logger log = LoggerFactory.getLogger(LocalEmailSender.class);
 
     @Override
+    public void sendPasswordResetEmail(String recipientEmail, String link) {
+        log.info("[LOCAL] Envio de recuperação desativado.");
+    }
+
+    @Override
     public void sendInvitationEmail(String recipientEmail, String companyName, UserRole role, String invitationLink) {
         log.info("[LOCAL] Convite gerado sem envio externo de e-mail | empresa='{}' | perfil={} | destinatario={} | link={}",
                 companyName, role, recipientEmail, invitationLink);
