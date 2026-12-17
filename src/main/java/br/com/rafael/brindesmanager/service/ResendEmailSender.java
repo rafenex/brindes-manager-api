@@ -36,17 +36,29 @@ public class ResendEmailSender implements EmailSender {
 
     @Override
     public void sendInvitationEmail(String recipientEmail, String companyName, UserRole role, String invitationLink) {
+        String roleLabel = role == UserRole.ADMIN ? "Administrador" : "Usuário";
+        send(recipientEmail, "Convite para acessar o Brindes Manager — " + companyName,
+                buildHtml(companyName, roleLabel, invitationLink));
+    }
+
+    @Override
+    public void sendPasswordResetEmail(String recipientEmail, String link) {
+        send(recipientEmail, "Redefina sua senha do Brindes Manager", """
+                <p>Recebemos uma solicitação de recuperação de senha.</p>
+                <p><a href="%s">Definir nova senha</a></p>
+                <p>Este link é de uso único e expira em 30 minutos.
+                Se não fez o pedido, ignore este e-mail.</p>
+                """.formatted(escapeHtml(link)));
+    }
+
+    private void send(String recipientEmail, String subject, String html) {
         if (apiKey == null || apiKey.isBlank()) {
-            log.error("Resend API key is not configured (APP_RESEND_API_KEY). Unable to send invitation email.");
+            log.error("Resend API key is not configured (APP_RESEND_API_KEY). Unable to send email.");
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "Serviço de envio de e-mail indisponível no momento. Verifique a configuração de ambiente."
             );
         }
-
-        String roleLabel = role == UserRole.ADMIN ? "Administrador" : "Usuário";
-        String subject = "Convite para acessar o Brindes Manager — " + companyName;
-        String html = buildHtml(companyName, roleLabel, invitationLink);
 
         Map<String, Object> payload = Map.of(
                 "from", fromAddress,
@@ -64,7 +76,7 @@ public class ResendEmailSender implements EmailSender {
                     .retrieve()
                     .toBodilessEntity();
         } catch (RestClientException ex) {
-            log.error("Failed to dispatch invitation email via Resend for company '{}': {}", companyName, ex.getMessage());
+            log.error("Falha no envio pelo Resend.");
             throw new ResponseStatusException(
                     HttpStatus.SERVICE_UNAVAILABLE,
                     "Não foi possível enviar o e-mail de convite no momento. Tente novamente em instantes."

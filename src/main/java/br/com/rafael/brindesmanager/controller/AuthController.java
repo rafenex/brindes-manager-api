@@ -7,6 +7,7 @@ import br.com.rafael.brindesmanager.dto.response.AcceptInvitationResponse;
 import br.com.rafael.brindesmanager.dto.response.AuthResponse;
 import br.com.rafael.brindesmanager.dto.response.InvitationMetadataResponse;
 import br.com.rafael.brindesmanager.service.AuthService;
+import br.com.rafael.brindesmanager.service.PasswordResetService;
 import br.com.rafael.brindesmanager.service.InvitationService;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -20,6 +21,30 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
 
     private final AuthService authService;
+    private final PasswordResetService recovery;
+
+    @org.springframework.beans.factory.annotation.Value("${app.recovery.trust-real-ip:false}")
+    private boolean trustRealIp;
+
+    private String recoveryIp(HttpServletRequest request) {
+        String realIp = trustRealIp ? request.getHeader("X-Real-IP") : null;
+        return realIp == null || realIp.isBlank() ? request.getRemoteAddr() : realIp;
+    }
+
+    public record ForgotPassword(String email) {}
+    public record ResetPassword(String token, String password, String confirmPassword) {}
+
+    @PostMapping("/forgot-password")
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    public void forgotPassword(@RequestBody ForgotPassword body, HttpServletRequest request) {
+        recovery.request(body.email(), recoveryIp(request));
+    }
+
+    @PostMapping("/reset-password")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void resetPassword(@RequestBody ResetPassword body, HttpServletRequest request) {
+        recovery.reset(body.token(), body.password(), body.confirmPassword(), recoveryIp(request));
+    }
     private final InvitationService invitationService;
 
     @PostMapping("/register")

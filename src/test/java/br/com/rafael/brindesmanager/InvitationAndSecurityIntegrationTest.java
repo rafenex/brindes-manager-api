@@ -258,6 +258,120 @@ class InvitationAndSecurityIntegrationTest {
                 .isEqualTo(HttpStatus.FORBIDDEN);
     }
 
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.EnumSource(UserRole.class)
+    void resetsPasswordWithoutChangingIdentity(UserRole role) {
+        var account = seedCompanyWithRole(role, "LegacyPass123!");
+        var company = companyIds.get(0);
+        var generic = http.postForEntity("/api/auth/forgot-password", Map.of("email", uniqueEmail()), String.class);
+        var request = http.postForEntity("/api/auth/forgot-password",
+                Map.of("email", " " + account.email().toUpperCase(java.util.Locale.ROOT) + " "), String.class);
+        assertThat(request.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(generic.getStatusCode()).isEqualTo(request.getStatusCode());
+        assertThat(generic.getBody()).isEqualTo(request.getBody());
+        var link = ArgumentCaptor.forClass(String.class);
+        verify(emailSender, timeout(5000)).sendPasswordResetEmail(eq(account.email()), link.capture());
+        assertThat(link.getValue()).startsWith("http://localhost:4200/redefinir-senha#");
+        String token = link.getValue().split("#")[1];
+        assertThat(jdbc.queryForObject("select token_hash from password_resets where user_id = ?",
+                String.class, account.userId())).isEqualTo(
+                br.com.rafael.brindesmanager.service.InvitationService.hashToken(token));
+        String password = role == UserRole.SUPER_ADMIN ? "Nova#Senha" : "7890";
+        String wrong = role == UserRole.SUPER_ADMIN ? "7890" : "Nova#Senha";
+        assertThat(resetPassword(token, wrong, wrong)).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resetPassword(token, password, wrong)).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(resetPassword(token, password, password)).isEqualTo(HttpStatus.NO_CONTENT);
+        assertThat(resetPassword(token, password, password)).isEqualTo(HttpStatus.BAD_REQUEST);
+        var saved = appUserRepository.findByEmailIgnoreCase(account.email()).orElseThrow();
+        assertThat(saved.getCompany().getId()).isEqualTo(company);
+        assertThat(saved.getRole()).isEqualTo(role);
+        assertThat(passwordEncoder.matches("LegacyPass123!", saved.getPassword())).isFalse();
+        assertThat(loginWithIp(account.email(), password, "127.0.0.1").getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
+    void limitsDeliveryAndRejectsReplacedAndExpiredLinks() {
+        var account = seedCompanyWithRole(UserRole.USER, "1234");
+        for (int i = 0; i < 4; i++) {
+            assertThat(http.postForEntity("/api/auth/forgot-password", Map.of("email", account.email()),
+                    String.class).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        }
+        var links = ArgumentCaptor.forClass(String.class);
+        verify(emailSender, timeout(5000).times(3)).sendPasswordResetEmail(eq(account.email()), links.capture());
+        assertThat(resetPassword(links.getAllValues().get(0).split("#")[1], "6789", "6789"))
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        jdbc.update("update password_resets set expires_at = now() where user_id = ?", account.userId());
+        assertThat(resetPassword(links.getValue().split("#")[1], "6789", "6789")).isEqualTo(HttpStatus.BAD_REQUEST);
+        verify(emailSender, times(3)).sendPasswordResetEmail(eq(account.email()), anyString());
+    }
+
+    @Test
+    void onlyOneConcurrentResetCanSucceed() throws Exception {
+        var account = seedCompanyWithRole(UserRole.ADMIN, "1234");
+        http.postForEntity("/api/auth/forgot-password", Map.of("email", account.email()), String.class);
+        var link = ArgumentCaptor.forClass(String.class);
+        verify(emailSender, timeout(5000)).sendPasswordResetEmail(eq(account.email()), link.capture());
+        String token = link.getValue().split("#")[1];
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var first = pool.submit(() -> resetPassword(token, "5678", "5678"));
+            var second = pool.submit(() -> resetPassword(token, "6789", "6789"));
+            assertThat(List.of(first.get(), second.get()))
+                    .containsExactlyInAnyOrder(HttpStatus.NO_CONTENT, HttpStatus.BAD_REQUEST);
+        }
+    }
+
+    @Test
+    void failedDeliveryRevokesTokenWithoutDisclosingAccount() {
+        var account = seedCompanyWithRole(UserRole.USER, "1234");
+        doThrow(new IllegalStateException()).when(emailSender).sendPasswordResetEmail(anyString(), anyString());
+        var result = http.postForEntity("/api/auth/forgot-password", Map.of("email", account.email()), String.class);
+        assertThat(result.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        verify(emailSender, timeout(5000)).sendPasswordResetEmail(eq(account.email()), anyString());
+        org.awaitility.Awaitility.await().untilAsserted(() ->
+                assertThat(jdbc.queryForObject("select count(*) from password_resets where user_id = ?",
+                        Integer.class, account.userId())).isZero());
+    }
+
+    @Test
+    void sendsOnlyForActiveConfirmedAccountsAndRechecksBeforeReset() {
+        var inactive = seedCompanyWithRole(UserRole.USER, "1234");
+        var pending = seedCompanyWithRole(UserRole.ADMIN, "1234");
+        var active = seedCompanyWithRole(UserRole.USER, "1234");
+        jdbc.update("update app_users set active = false where id = ?", inactive.userId());
+        jdbc.update("update app_users set email_confirmed = false where id = ?", pending.userId());
+        for (var account : List.of(inactive, pending, active)) {
+            assertThat(http.postForEntity("/api/auth/forgot-password", Map.of("email", account.email()),
+                    String.class).getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        }
+        var link = ArgumentCaptor.forClass(String.class);
+        verify(emailSender, timeout(5000)).sendPasswordResetEmail(eq(active.email()), link.capture());
+        verifyNoMoreInteractions(emailSender);
+        jdbc.update("update app_users set active = false where id = ?", active.userId());
+        assertThat(resetPassword(link.getValue().split("#")[1], "6789", "6789")).isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void resendUsesConfiguredRecipientAndLink() {
+        var builder = org.springframework.web.client.RestClient.builder().baseUrl("https://mail.example.org");
+        var server = org.springframework.test.web.client.MockRestServiceServer.bindTo(builder).build();
+        String link = "https://panel.example.org/redefinir-senha#abc";
+        server.expect(org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo(
+                        "https://mail.example.org/emails"))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath(
+                        "$.to[0]").value("recipient@example.org"))
+                .andExpect(org.springframework.test.web.client.match.MockRestRequestMatchers.jsonPath(
+                        "$.html").value(org.hamcrest.Matchers.containsString(link)))
+                .andRespond(org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess());
+        new br.com.rafael.brindesmanager.service.ResendEmailSender(builder.build(), "test", "mail@example.org")
+                .sendPasswordResetEmail("recipient@example.org", link);
+        server.verify();
+    }
+
+    private HttpStatusCode resetPassword(String token, String password, String confirm) {
+        return http.postForEntity("/api/auth/reset-password", Map.of("token", token, "password", password,
+                "confirmPassword", confirm), String.class).getStatusCode();
+    }
+
     private AuthResponse seedCompanyWithRole(UserRole role, String rawPassword) {
         AuthResponse auth = TestAuthSupport.seedCompanyAndUser(
                 companyRepository, appUserRepository, passwordEncoder, jwtService,
