@@ -1,9 +1,11 @@
 package br.com.rafael.brindesmanager.controller;
 
+import br.com.rafael.brindesmanager.service.ImageStorageService;
 import br.com.rafael.brindesmanager.service.ObjectStorageClient;
 import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -18,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 public class LocalStorageController {
 
     private final ObjectStorageClient objectStorageClient;
+    private final ImageStorageService imageStorageService;
 
     @GetMapping("/**")
     public ResponseEntity<byte[]> getLocalObject(HttpServletRequest request) {
@@ -28,7 +31,10 @@ public class LocalStorageController {
             return ResponseEntity.notFound().build();
         }
         String key = fullPath.substring(idx + prefix.length());
-        return objectStorageClient.readLocalObjectByKey(key)
+        if (imageStorageService.isPrivateObjectKey(key)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+        }
+        return objectStorageClient.readManagedObjectByKey(key)
                 .map(bytes -> ResponseEntity.ok()
                         .cacheControl(CacheControl.maxAge(5, TimeUnit.MINUTES).cachePublic())
                         .contentType(detectMediaType(key, bytes))

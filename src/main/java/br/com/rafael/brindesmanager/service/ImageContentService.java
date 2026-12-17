@@ -84,7 +84,7 @@ public class ImageContentService {
                 .filter(url -> !url.isBlank())
                 .orElseThrow(() -> new NotFoundException("Foto da variação não encontrada."));
 
-        return downloadValidatedImage(imageUrl);
+        return fetchRegisteredImageUrl(imageUrl);
     }
 
     @Transactional(readOnly = true)
@@ -97,9 +97,9 @@ public class ImageContentService {
                 .orElseThrow(() -> new NotFoundException("Imagem não encontrada para esta empresa."));
 
         if (objectStorageClient != null) {
-            var localBytes = objectStorageClient.readLocalObject(stored.getPublicUrl());
-            if (localBytes.isPresent()) {
-                byte[] body = localBytes.get();
+            var managedBytes = objectStorageClient.readManagedObject(stored.getPublicUrl());
+            if (managedBytes.isPresent()) {
+                byte[] body = managedBytes.get();
                 MediaType contentType = resolveMediaType(stored.getContentType(), body);
                 return new ImagePayload(body, contentType);
             }
@@ -114,9 +114,9 @@ public class ImageContentService {
             throw new NotFoundException("Foto da variação não encontrada.");
         }
         if (objectStorageClient != null) {
-            var localBytes = objectStorageClient.readLocalObject(rawUrl.trim());
-            if (localBytes.isPresent()) {
-                byte[] body = localBytes.get();
+            var managedBytes = objectStorageClient.readManagedObject(rawUrl.trim());
+            if (managedBytes.isPresent()) {
+                byte[] body = managedBytes.get();
                 return new ImagePayload(body, resolveMediaType(null, body));
             }
         }

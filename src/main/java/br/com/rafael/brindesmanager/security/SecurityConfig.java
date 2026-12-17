@@ -55,6 +55,7 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/integrations/gmail/oauth/callback").permitAll()
                         .requestMatchers("/api/system-admin", "/api/system-admin/**").hasRole("SUPER_ADMIN")
+                        .requestMatchers(HttpMethod.GET, "/api/images/managed-content", "/api/images/variant-photo/**").authenticated()
                         .requestMatchers("/api/images", "/api/images/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers("/api/integrations/gmail", "/api/integrations/gmail/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers("/api/users/**", "/api/integrations/xbz", "/api/integrations/xbz/**", "/api/integrations/loja-integrada",

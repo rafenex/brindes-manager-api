@@ -17,4 +17,12 @@ public interface ObjectStorageClient {
     default Optional<byte[]> readLocalObjectByKey(String objectKey) {
         return Optional.empty();
     }
+
+    default Optional<byte[]> readManagedObject(String publicUrl) {
+        return readLocalObject(publicUrl);
+    }
+
+    default Optional<byte[]> readManagedObjectByKey(String objectKey) {
+        return readLocalObjectByKey(objectKey);
+    }
 }

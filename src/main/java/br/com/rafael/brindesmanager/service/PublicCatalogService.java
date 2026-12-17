@@ -285,7 +285,7 @@ public class PublicCatalogService {
                             if (elementFile == null || elementFile.isEmpty()) {
                                 throw new BusinessException("Envie o arquivo de imagem para todos os elementos de imagem da personalização.");
                             }
-                            String uploadedUrl = imageStorageService.upload(company.getId(), elementFile).url();
+                            String uploadedUrl = imageStorageService.uploadPrivate(company.getId(), elementFile).url();
                             String fileName = el.fileName() != null && !el.fileName().isBlank()
                                     ? el.fileName().trim()
                                     : elementFile.getOriginalFilename();
@@ -370,7 +370,7 @@ public class PublicCatalogService {
                         throw new BusinessException("Envie uma logo ou adicione ao menos um texto para personalizar o item.");
                     }
 
-                    composedUrl = imageStorageService.upload(company.getId(), composedFile).url();
+                    composedUrl = imageStorageService.uploadPrivate(company.getId(), composedFile).url();
                     sanitizedElements = built;
 
                     OrderItemCustomizationElement firstImg = built.stream()
@@ -401,10 +401,10 @@ public class PublicCatalogService {
                     if (!hasLogoFile && !hasTexts) {
                         throw new BusinessException("Envie uma logo ou adicione ao menos um texto para personalizar o item.");
                     }
-                    composedUrl = imageStorageService.upload(company.getId(), composedFile).url();
+                    composedUrl = imageStorageService.uploadPrivate(company.getId(), composedFile).url();
                     List<OrderItemCustomizationElement> builtLegacy = new ArrayList<>();
                     if (hasLogoFile) {
-                        logoUrl = imageStorageService.upload(company.getId(), logoFile).url();
+                        logoUrl = imageStorageService.uploadPrivate(company.getId(), logoFile).url();
                         logoPosX = clamp(cust != null ? cust.logoPosX() : null, -0.5, 1.5, 0.5);
                         logoPosY = clamp(cust != null ? cust.logoPosY() : null, -0.5, 1.5, 0.5);
                         logoScale = clamp(cust != null ? cust.logoScale() : null, 0.02, 3.0, 0.35);

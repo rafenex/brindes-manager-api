@@ -124,9 +124,9 @@ class OrderItemCustomizationElementsUnitTest {
         when(publicCatalogRepository.productDetail(42L, 7L)).thenReturn(Optional.of(detail));
 
         AtomicInteger uploadSeq = new AtomicInteger(0);
-        when(imageStorageService.upload(eq(42L), any(MultipartFile.class))).thenAnswer(inv -> {
+        when(imageStorageService.uploadPrivate(eq(42L), any(MultipartFile.class))).thenAnswer(inv -> {
             int n = uploadSeq.incrementAndGet();
-            return new StoredImageResponse((long) n, "https://cdn.test/companies/42/file-" + n + ".png",
+            return new StoredImageResponse((long) n, "https://cdn.test/companies/42/private/file-" + n + ".png",
                     "image/png", 100L, 64, 64, OffsetDateTime.now());
         });
         when(storeQuoteService.createFromPublicSite(anyLong(), any(), any(), any(), any(), any(), any(), any(), any()))
