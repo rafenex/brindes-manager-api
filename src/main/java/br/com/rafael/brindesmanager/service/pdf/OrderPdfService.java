@@ -126,9 +126,9 @@ public class OrderPdfService {
             return null;
         }
         if (objectStorageClient != null) {
-            var local = objectStorageClient.readLocalObject(rawUrl);
-            if (local.isPresent() && local.get().length > 0) {
-                return local.get();
+            var managed = objectStorageClient.readManagedObject(rawUrl);
+            if (managed.isPresent() && managed.get().length > 0) {
+                return managed.get();
             }
         }
         try {

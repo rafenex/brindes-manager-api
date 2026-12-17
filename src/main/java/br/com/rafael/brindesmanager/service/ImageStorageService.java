@@ -32,8 +32,9 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Serviço centralizado e reutilizável de armazenamento público de imagens no Cloudflare R2.
- * Projetado para reuso por produtos, variações, logo de empresa e futuros módulos (ex.: agente do WhatsApp).
+ * Serviço centralizado e reutilizável de armazenamento de imagens (Amazon S3 em ambiente publicado,
+ * disco local no desenvolvimento e compatibilidade transitória com Cloudflare R2).
+ * Projetado para reuso por produtos, variações, logo de empresa, personalização e futuros módulos.
  */
 @Service
 public class ImageStorageService {
@@ -54,7 +55,7 @@ public class ImageStorageService {
             ImageProcessor imageProcessor,
             JdbcTemplate jdbc,
             PlatformTransactionManager transactionManager,
-            @Value("${app.r2.global-limit-bytes:5368709120}") long globalLimitBytes) {
+            @Value("${app.storage.global-limit-bytes:${app.r2.global-limit-bytes:5368709120}}") long globalLimitBytes) {
         this.storedImageRepository = storedImageRepository;
         this.objectStorageClient = objectStorageClient;
         this.imageProcessor = imageProcessor;
@@ -65,6 +66,15 @@ public class ImageStorageService {
 
     @Transactional
     public StoredImageResponse upload(long companyId, MultipartFile file) {
+        return upload(companyId, file, false);
+    }
+
+    @Transactional
+    public StoredImageResponse uploadPrivate(long companyId, MultipartFile file) {
+        return upload(companyId, file, true);
+    }
+
+    private StoredImageResponse upload(long companyId, MultipartFile file, boolean privateArtwork) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException("O arquivo de imagem é obrigatório.");
         }
@@ -75,7 +85,7 @@ public class ImageStorageService {
             );
         }
         try {
-            return uploadBytes(companyId, file.getBytes(), file.getOriginalFilename());
+            return uploadBytes(companyId, file.getBytes(), file.getOriginalFilename(), privateArtwork);
         } catch (IOException ex) {
             throw new BusinessException("Não foi possível ler o arquivo enviado.");
         }
@@ -83,6 +93,15 @@ public class ImageStorageService {
 
     @Transactional
     public StoredImageResponse uploadBytes(long companyId, byte[] rawBytes, String originalFilename) {
+        return uploadBytes(companyId, rawBytes, originalFilename, false);
+    }
+
+    @Transactional
+    public StoredImageResponse uploadPrivateBytes(long companyId, byte[] rawBytes, String originalFilename) {
+        return uploadBytes(companyId, rawBytes, originalFilename, true);
+    }
+
+    private StoredImageResponse uploadBytes(long companyId, byte[] rawBytes, String originalFilename, boolean privateArtwork) {
         ProcessedImage processed = imageProcessor.validateAndOptimize(rawBytes);
 
         // Serializa a verificação do limite global de 5 GB entre uploads concorrentes
@@ -95,7 +114,7 @@ public class ImageStorageService {
             );
         }
 
-        String objectKey = buildUniqueObjectKey(companyId, processed.extension());
+        String objectKey = buildUniqueObjectKey(companyId, processed.extension(), privateArtwork);
         String publicUrl = objectStorageClient.putPublicObject(objectKey, processed.bytes(), processed.contentType());
 
         try {
@@ -112,11 +131,11 @@ public class ImageStorageService {
 
             return toResponse(saved);
         } catch (RuntimeException ex) {
-            // Rollback compensatório no R2 se falhar ao salvar metadados no banco
+            // Rollback compensatório no armazenamento de objetos se falhar ao salvar metadados no banco
             try {
                 objectStorageClient.deleteObject(objectKey);
             } catch (Exception cleanupEx) {
-                log.warn("Failed to rollback R2 object '{}' after DB failure: {}", objectKey, cleanupEx.getMessage());
+                log.warn("Failed to rollback stored object '{}' after DB failure: {}", objectKey, cleanupEx.getMessage());
             }
             throw ex;
         }
@@ -198,7 +217,7 @@ public class ImageStorageService {
                     image.setDeletedAt(OffsetDateTime.now());
                     storedImageRepository.save(image);
                 } catch (Exception ex) {
-                    log.warn("Could not delete unreferenced R2 object '{}' after commit: {}",
+                    log.warn("Could not delete unreferenced stored object '{}' after commit: {}",
                             image.getObjectKey(), ex.getMessage());
                 }
             }
@@ -287,8 +306,107 @@ public class ImageStorageService {
         return Boolean.TRUE.equals(referenced);
     }
 
-    private String buildUniqueObjectKey(long companyId, String extension) {
+    /**
+     * Indica se a chave pertence a uma arte privada (logo ou prévia de orçamento/pedido),
+     * que NÃO pode ser entregue pela rota pública {@code /api/public/storage/**}.
+     */
+    @Transactional(readOnly = true)
+    public boolean isPrivateObjectKey(String rawKey) {
+        if (rawKey == null || rawKey.isBlank()) {
+            return false;
+        }
+        String normalized = rawKey.trim().replace('\\', '/');
+        while (normalized.startsWith("/")) {
+            normalized = normalized.substring(1);
+        }
+        if (normalized.matches("^companies/\\d+/private/.*")) {
+            return true;
+        }
+        Boolean privateByReference = jdbc.queryForObject("""
+                select exists(
+                    select 1 from stored_images si
+                    where si.object_key = ?
+                      and si.deleted_at is null
+                      and (
+                          exists(
+                              select 1 from order_items oi
+                              join customer_orders co on co.id = oi.order_id
+                              where co.active
+                                and (
+                                    oi.composed_image_url = si.public_url
+                                    or oi.logo_image_url = si.public_url
+                                    or (
+                                        oi.customization_elements is not null
+                                        and oi.customization_elements <> ''
+                                        and exists (
+                                            select 1 from jsonb_array_elements(oi.customization_elements::jsonb) el
+                                            where el->>'imageUrl' = si.public_url
+                                        )
+                                    )
+                                )
+                          )
+                          or exists(
+                              select 1 from store_quotes sq
+                              where sq.draft is not null
+                                and exists (
+                                    select 1 from jsonb_array_elements(coalesce(sq.draft->'items', '[]'::jsonb)) item
+                                    where item->>'composedImageUrl' = si.public_url
+                                       or item->>'logoImageUrl' = si.public_url
+                                       or exists (
+                                           select 1 from jsonb_array_elements(coalesce(item->'customizationElements', '[]'::jsonb)) el
+                                           where el->>'imageUrl' = si.public_url
+                                       )
+                                )
+                          )
+                      )
+                      and not exists(
+                          select 1 from catalog_company_products cp
+                          join catalog_products p on p.id = cp.product_id
+                          where p.active
+                            and cp.image_urls is not null
+                            and exists (select 1 from jsonb_array_elements_text(cp.image_urls) u where u = si.public_url)
+                      )
+                      and not exists(
+                          select 1 from catalog_company_variants cv
+                          join catalog_variants v on v.id = cv.variant_id
+                          join catalog_products p on p.id = v.product_id
+                          where p.active
+                            and v.active
+                            and not cv.hidden
+                            and cv.image_urls is not null
+                            and exists (select 1 from jsonb_array_elements_text(cv.image_urls) u where u = si.public_url)
+                      )
+                      and not exists(
+                          select 1 from catalog_variants v
+                          join catalog_products p on p.id = v.product_id
+                          where p.active
+                            and v.active
+                            and v.image_url = si.public_url
+                      )
+                      and not exists(
+                          select 1 from companies c
+                          where c.active
+                            and c.logo_url = si.public_url
+                      )
+                      and not exists(
+                          select 1 from company_site_banners b
+                          where b.image_url = si.public_url
+                      )
+                      and not exists(
+                          select 1 from loja_publication_images lpi
+                          where lpi.url = si.public_url
+                      )
+                )
+                """, Boolean.class, normalized);
+        return Boolean.TRUE.equals(privateByReference);
+    }
+
+    private String buildUniqueObjectKey(long companyId, String extension, boolean privateArtwork) {
         LocalDate today = LocalDate.now();
+        if (privateArtwork) {
+            return String.format("companies/%d/private/%04d/%02d/%s.%s",
+                    companyId, today.getYear(), today.getMonthValue(), UUID.randomUUID(), extension);
+        }
         return String.format("companies/%d/%04d/%02d/%s.%s",
                 companyId, today.getYear(), today.getMonthValue(), UUID.randomUUID(), extension);
     }

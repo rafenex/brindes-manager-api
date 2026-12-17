@@ -26,8 +26,14 @@ public class ImageController {
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
-    public StoredImageResponse upload(@RequestParam("file") MultipartFile file) {
-        return imageStorageService.upload(currentUserService.getCurrentCompanyId(), file);
+    public StoredImageResponse upload(
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "scope", required = false) String scope) {
+        long companyId = currentUserService.getCurrentCompanyId();
+        if ("private".equalsIgnoreCase(scope)) {
+            return imageStorageService.uploadPrivate(companyId, file);
+        }
+        return imageStorageService.upload(companyId, file);
     }
 
     @GetMapping("/usage")
