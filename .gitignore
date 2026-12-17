@@ -40,8 +40,10 @@ build/
 .env
 .env.*
 !.env.example
-application-local.properties
 application-local-*.properties
 
 ### AWS private keys ###
 *.pem
+
+### Local image storage fallback ###
+storage/

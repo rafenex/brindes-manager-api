@@ -23,7 +23,12 @@ public class XbzSettingsService {
     private static final String TOKEN = "token";
 
     public record Settings(String authenticationCnpj, boolean hasToken, Instant updatedAt,
-                           XbzQuotaService.Quota quota) {
+                           XbzQuotaService.Quota quota,
+                           boolean managedByServer, boolean configurationIncomplete, String configurationMessage) {
+        public Settings(String authenticationCnpj, boolean hasToken, Instant updatedAt, XbzQuotaService.Quota quota) {
+            this(authenticationCnpj, hasToken, updatedAt, quota, false, false, null);
+        }
+
         @Override
         public String toString() {
             return "XBZ settings projection";
@@ -41,8 +46,14 @@ public class XbzSettingsService {
     private final XbzSettingsRepository settings;
     private final XbzCredentialCipher cipher;
     private final XbzQuotaService quota;
+    private final CompanyIntegrationEnvResolver envResolver;
 
     private final JdbcTemplate jdbc;
+
+    @Transactional
+    public long ensureXbzSupplier(long company) {
+        return provisionXbzSupplier(company);
+    }
 
     private long provisionXbzSupplier(long company) {
         jdbc.update("""
@@ -62,13 +73,29 @@ public class XbzSettingsService {
 
     @Transactional
     public Settings configure(long company, String cnpj, String token) {
+        rejectIfServerManaged(company);
         long supplier = provisionXbzSupplier(company);
         return save(company, supplier, cnpj, token);
     }
 
     @Transactional(readOnly = true)
+    public Settings readForCompany(long companyId, Long supplierId) {
+        var env = envResolver.resolveXbz(companyId);
+        if (env.managedByServer()) {
+            return new Settings(null, env.complete(), null, quota.read(companyId),
+                    true, env.isIncomplete(), env.errorMessage());
+        }
+        return supplierId == null ? null : read(companyId, supplierId);
+    }
+
+    @Transactional(readOnly = true)
     public Settings read(long companyId, long supplierId) {
         requireEligible(companyId, supplierId, false);
+        var env = envResolver.resolveXbz(companyId);
+        if (env.managedByServer()) {
+            return new Settings(null, env.complete(), null, quota.read(companyId),
+                    true, env.isIncomplete(), env.errorMessage());
+        }
         return settings.findBySupplierIdAndCompanyId(supplierId, companyId)
                 .map(value -> projection(value, companyId, supplierId))
                 .orElseGet(() -> new Settings(null, false, null, quota.read(companyId)));
@@ -76,6 +103,7 @@ public class XbzSettingsService {
 
     @Transactional
     public Settings save(long companyId, long supplierId, String cnpj, String token) {
+        rejectIfServerManaged(companyId);
         requireEligible(companyId, supplierId, true);
         if (cnpj == null || cnpj.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Informe o CNPJ de autenticação");
@@ -96,6 +124,7 @@ public class XbzSettingsService {
 
     @Transactional
     public void remove(long company) {
+        rejectIfServerManaged(company);
         Long supplier = supplierId(company);
         if (supplier == null) return;
         requireEligible(company, supplier, true);
@@ -115,10 +144,24 @@ public class XbzSettingsService {
 
     Credentials prepare(long companyId, long supplierId) {
         requireEligible(companyId, supplierId, true);
+        var env = envResolver.resolveXbz(companyId);
+        if (env.managedByServer()) {
+            if (env.isIncomplete()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, env.errorMessage());
+            }
+            return new Credentials(env.cnpj(), env.apiKey());
+        }
         XbzSettings value = settings.findBySupplierIdAndCompanyId(supplierId, companyId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Salve a configuração XBZ antes de sincronizar"));
         return new Credentials(cipher.decrypt(value.getAuthenticationCnpj(), companyId, supplierId, CNPJ),
                 cipher.decrypt(value.getToken(), companyId, supplierId, TOKEN));
+    }
+
+    private void rejectIfServerManaged(long companyId) {
+        if (envResolver.resolveXbz(companyId).managedByServer()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "A integração XBZ desta empresa é configurada pelo servidor e não pode ser alterada pela tela.");
+        }
     }
 
     void requireEligible(long companyId, long supplierId, boolean lock) {

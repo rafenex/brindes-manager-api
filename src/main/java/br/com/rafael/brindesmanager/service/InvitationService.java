@@ -44,6 +44,7 @@ public class InvitationService {
     private final PasswordEncoder passwordEncoder;
     private final EmailSender emailSender;
     private final String frontendBaseUrl;
+    private final boolean exposeLinkInResponse;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public InvitationService(
@@ -51,12 +52,14 @@ public class InvitationService {
             AppUserRepository appUserRepository,
             PasswordEncoder passwordEncoder,
             EmailSender emailSender,
-            @Value("${app.frontend.base-url:http://localhost:4200}") String frontendBaseUrl) {
+            @Value("${app.frontend.base-url:http://localhost:4200}") String frontendBaseUrl,
+            @Value("${app.invitations.expose-link-in-response:false}") boolean exposeLinkInResponse) {
         this.invitationRepository = invitationRepository;
         this.appUserRepository = appUserRepository;
         this.passwordEncoder = passwordEncoder;
         this.emailSender = emailSender;
         this.frontendBaseUrl = frontendBaseUrl;
+        this.exposeLinkInResponse = exposeLinkInResponse;
     }
 
     @Transactional
@@ -95,7 +98,7 @@ public class InvitationService {
         UserInvitation saved = invitationRepository.save(invitation);
         String link = buildInvitationLink(rawToken);
         emailSender.sendInvitationEmail(normalizedEmail, targetCompany.getName(), targetRole, link);
-        return toResponse(saved, now);
+        return toResponse(saved, now, exposeLinkInResponse ? link : null);
     }
 
     @Transactional
@@ -283,6 +286,10 @@ public class InvitationService {
     }
 
     private InvitationResponse toResponse(UserInvitation inv, LocalDateTime now) {
+        return toResponse(inv, now, null);
+    }
+
+    private InvitationResponse toResponse(UserInvitation inv, LocalDateTime now, String invitationLink) {
         boolean expired = inv.getStatus() == InvitationStatus.PENDING && !inv.getExpiresAt().isAfter(now);
         return new InvitationResponse(
                 inv.getId(),
@@ -294,7 +301,8 @@ public class InvitationService {
                 expired,
                 inv.getCreatedAt(),
                 inv.getExpiresAt(),
-                inv.getAcceptedAt()
+                inv.getAcceptedAt(),
+                invitationLink
         );
     }
 }

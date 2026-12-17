@@ -13,6 +13,19 @@ public record CreateCompanyWithAdminInviteRequest(
         @NotBlank(message = "O e-mail do administrador é obrigatório")
         @Email(message = "E-mail inválido")
         @Size(max = 160, message = "O e-mail deve ter no máximo 160 caracteres")
-        String adminEmail
+        String adminEmail,
+
+        @Size(max = 32, message = "O código da empresa deve ter no máximo 32 caracteres")
+        String companyCode,
+
+        @Size(max = 255, message = "O domínio público deve ter no máximo 255 caracteres")
+        String publicDomain
 ) {
+    public CreateCompanyWithAdminInviteRequest(String companyName, String adminEmail) {
+        this(companyName, adminEmail, null, null);
+    }
+
+    public CreateCompanyWithAdminInviteRequest(String companyName, String adminEmail, String companyCode) {
+        this(companyName, adminEmail, companyCode, null);
+    }
 }

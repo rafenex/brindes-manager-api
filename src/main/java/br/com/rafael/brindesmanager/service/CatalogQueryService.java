@@ -22,7 +22,8 @@ public class CatalogQueryService {
     public record Item(Long id, String source, String reference, String name, String description,
                        Boolean active, Long categoryId, String categoryName,
                        BigDecimal markupPercent, List<String> imageUrls, List<Variant> variants,
-                       String publicationStatus, String publicationError, boolean canWithdraw, String publicationBlockReason) {}
+                       String publicationStatus, String publicationError, boolean canWithdraw,
+                       String publicationBlockReason, boolean ownSitePublished) {}
 
     public record Page(List<Item> items, int page, int size, long totalItems, Summary lastSync) {}
 
@@ -82,7 +83,8 @@ public class CatalogQueryService {
                     group.active(), group.categoryId(), group.categoryName(), group.markupPercent(), group.imageUrls(),
                     productVariants, state == null ? "NOT_PUBLISHED" : state.state(),
                     state == null ? null : state.error(), state != null && state.canWithdraw(),
-                    LojaIntegradaPublicationService.publicationBlockReason(group, productVariants));
+                    LojaIntegradaPublicationService.publicationBlockReason(group, productVariants),
+                    group.ownSitePublished());
         }).toList();
         return new Page(items, page, size, groupPage.total(), groupPage.lastSync());
     }

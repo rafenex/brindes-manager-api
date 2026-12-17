@@ -13,4 +13,14 @@ public interface CompanyRepository extends JpaRepository<Company, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select company from Company company where company.id = :id")
     Optional<Company> findLockedById(@Param("id") Long id);
+
+    boolean existsByCodeIgnoreCase(String code);
+
+    boolean existsByCodeIgnoreCaseAndIdNot(String code, Long id);
+
+    Optional<Company> findByPublicDomainIgnoreCaseAndActiveTrue(String publicDomain);
+
+    boolean existsByPublicDomainIgnoreCase(String publicDomain);
+
+    boolean existsByPublicDomainIgnoreCaseAndIdNot(String publicDomain, Long id);
 }

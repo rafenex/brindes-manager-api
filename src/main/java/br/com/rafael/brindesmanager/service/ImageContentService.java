@@ -35,16 +35,19 @@ public class ImageContentService {
 
     private final CatalogVariantRepository catalogVariantRepository;
     private final StoredImageRepository storedImageRepository;
+    private final ObjectStorageClient objectStorageClient;
     private final HttpClient httpClient;
     private final boolean enforcePublicNetwork;
 
     @Autowired
     public ImageContentService(
             CatalogVariantRepository catalogVariantRepository,
-            StoredImageRepository storedImageRepository) {
+            StoredImageRepository storedImageRepository,
+            ObjectStorageClient objectStorageClient) {
         this(
                 catalogVariantRepository,
                 storedImageRepository,
+                objectStorageClient,
                 HttpClient.newBuilder()
                         .connectTimeout(TIMEOUT)
                         .followRedirects(HttpClient.Redirect.NORMAL)
@@ -58,8 +61,18 @@ public class ImageContentService {
             StoredImageRepository storedImageRepository,
             HttpClient httpClient,
             boolean enforcePublicNetwork) {
+        this(catalogVariantRepository, storedImageRepository, null, httpClient, enforcePublicNetwork);
+    }
+
+    ImageContentService(
+            CatalogVariantRepository catalogVariantRepository,
+            StoredImageRepository storedImageRepository,
+            ObjectStorageClient objectStorageClient,
+            HttpClient httpClient,
+            boolean enforcePublicNetwork) {
         this.catalogVariantRepository = catalogVariantRepository;
         this.storedImageRepository = storedImageRepository;
+        this.objectStorageClient = objectStorageClient;
         this.httpClient = httpClient;
         this.enforcePublicNetwork = enforcePublicNetwork;
     }
@@ -71,7 +84,7 @@ public class ImageContentService {
                 .filter(url -> !url.isBlank())
                 .orElseThrow(() -> new NotFoundException("Foto da variação não encontrada."));
 
-        return downloadValidatedImage(imageUrl);
+        return fetchRegisteredImageUrl(imageUrl);
     }
 
     @Transactional(readOnly = true)
@@ -83,7 +96,31 @@ public class ImageContentService {
                 .findFirstByCompanyIdAndPublicUrlAndDeletedAtIsNull(companyId, publicUrl.trim())
                 .orElseThrow(() -> new NotFoundException("Imagem não encontrada para esta empresa."));
 
+        if (objectStorageClient != null) {
+            var managedBytes = objectStorageClient.readManagedObject(stored.getPublicUrl());
+            if (managedBytes.isPresent()) {
+                byte[] body = managedBytes.get();
+                MediaType contentType = resolveMediaType(stored.getContentType(), body);
+                return new ImagePayload(body, contentType);
+            }
+        }
+
         return downloadValidatedImage(stored.getPublicUrl());
+    }
+
+    @Transactional(readOnly = true)
+    public ImagePayload fetchRegisteredImageUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            throw new NotFoundException("Foto da variação não encontrada.");
+        }
+        if (objectStorageClient != null) {
+            var managedBytes = objectStorageClient.readManagedObject(rawUrl.trim());
+            if (managedBytes.isPresent()) {
+                byte[] body = managedBytes.get();
+                return new ImagePayload(body, resolveMediaType(null, body));
+            }
+        }
+        return downloadValidatedImage(rawUrl.trim());
     }
 
     ImagePayload downloadValidatedImage(String rawUrl) {

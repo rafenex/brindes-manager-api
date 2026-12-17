@@ -31,7 +31,7 @@ public class IntegrationStatusController {
         long company = user.getCurrentCompanyId();
         Long supplier = xbz.supplierId(company);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new XbzStatus(
-                supplier, supplier == null ? null : xbz.read(company, supplier),
+                supplier, xbz.readForCompany(company, supplier),
                 repository.summary(company), sync.lastOperation(company)));
     }
 

@@ -4,6 +4,9 @@ import jakarta.persistence.*;
 import lombok.*;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
 
 @Entity
 @Table(name = "order_items")
@@ -65,4 +68,44 @@ public class OrderItem {
     @Builder.Default
     @Column(name = "logo_remove_white_bg", nullable = false)
     private Boolean logoRemoveWhiteBg = Boolean.FALSE;
+
+    @Builder.Default
+    @Column(name = "logo_white_bg_mode", nullable = false, length = 20)
+    private String logoWhiteBgMode = "NONE";
+
+    @Column(name = "custom_texts", columnDefinition = "text")
+    private String customTextsJson;
+
+    @Column(name = "customization_elements", columnDefinition = "text")
+    private String customizationElementsJson;
+
+    @Builder.Default
+    @Column(name = "product_rotation", nullable = false)
+    private Integer productRotation = 0;
+
+    @Builder.Default
+    @OneToMany(mappedBy = "orderItem", cascade = CascadeType.ALL, orphanRemoval = true)
+    @OrderBy("sortOrder ASC, id ASC")
+    private List<OrderItemOption> quantityOptions = new ArrayList<>();
+
+    public void addQuantityOption(OrderItemOption option) {
+        if (this.quantityOptions == null) {
+            this.quantityOptions = new ArrayList<>();
+        }
+        option.setOrderItem(this);
+        this.quantityOptions.add(option);
+    }
+
+    public boolean hasMultipleOptions() {
+        return quantityOptions != null && quantityOptions.size() > 1;
+    }
+
+    public Optional<OrderItemOption> findSelectedOption() {
+        if (quantityOptions == null) {
+            return Optional.empty();
+        }
+        return quantityOptions.stream()
+                .filter(OrderItemOption::isSelectedOption)
+                .findFirst();
+    }
 }

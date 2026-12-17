@@ -27,7 +27,15 @@ public class CatalogQueryRepository {
 
     public record Group(Long id, String source, String reference, String name, String description,
                         Boolean active, Long categoryId, String categoryName,
-                        BigDecimal markupPercent, List<String> imageUrls, boolean categoryActive, BigDecimal salePrice) {}
+                        BigDecimal markupPercent, List<String> imageUrls, boolean categoryActive,
+                        BigDecimal salePrice, boolean ownSitePublished) {
+        public Group(Long id, String source, String reference, String name, String description,
+                     Boolean active, Long categoryId, String categoryName,
+                     BigDecimal markupPercent, List<String> imageUrls, boolean categoryActive, BigDecimal salePrice) {
+            this(id, source, reference, name, description, active, categoryId, categoryName,
+                    markupPercent, imageUrls, categoryActive, salePrice, false);
+        }
+    }
 
     public record Variant(Long id, @JsonIgnore String externalCode, String reference, String name, String description,
                           String primaryColor, String secondaryColor, String sourceCategory,
@@ -74,7 +82,7 @@ public class CatalogQueryRepository {
                    coalesce(cp.display_name, p.name, p.reference) as display_name,
                    """ + PRODUCT_DESCRIPTION + """
                    as description, p.active, c.id as category_id, c.name as category_name,
-                   cp.markup_percent, cp.sale_price, c.active as category_active,
+                   cp.markup_percent, cp.sale_price, cp.own_site_published, c.active as category_active,
                    case when cp.image_urls is not null then array(select jsonb_array_elements_text(cp.image_urls)) end as images
             """;
 
@@ -183,7 +191,7 @@ public class CatalogQueryRepository {
         return new Group(id, rs.getString("source"), rs.getString("reference"), rs.getString("display_name"),
                 rs.getString("description"), rs.getBoolean("active"), rs.getObject("category_id", Long.class),
                 rs.getString("category_name"), rs.getBigDecimal("markup_percent"), imageUrls(rs),
-                rs.getBoolean("category_active"), rs.getBigDecimal("sale_price"));
+                rs.getBoolean("category_active"), rs.getBigDecimal("sale_price"), rs.getBoolean("own_site_published"));
     }
 
     public List<GroupVariant> variants(long company, List<Group> groups) {

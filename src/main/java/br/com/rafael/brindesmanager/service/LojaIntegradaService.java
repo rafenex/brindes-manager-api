@@ -22,7 +22,14 @@ public class LojaIntegradaService {
 
     public record Status(boolean configured, LocalDate expiresOn, Validity validity,
                          LojaIntegradaClient.Outcome lastTest, OffsetDateTime lastTestAt, OffsetDateTime lastConfiguredAt,
-                         ImportSummary lastImport) {}
+                         ImportSummary lastImport,
+                         boolean managedByServer, boolean configurationIncomplete, String configurationMessage) {
+        public Status(boolean configured, LocalDate expiresOn, Validity validity,
+                      LojaIntegradaClient.Outcome lastTest, OffsetDateTime lastTestAt, OffsetDateTime lastConfiguredAt,
+                      ImportSummary lastImport) {
+            this(configured, expiresOn, validity, lastTest, lastTestAt, lastConfiguredAt, lastImport, false, false, null);
+        }
+    }
 
     private record Credential(String encryptedToken, LocalDate expiresOn) {
         @Override
@@ -39,6 +46,7 @@ public class LojaIntegradaService {
     private final XbzCredentialCipher cipher;
     private final LojaIntegradaClient client;
     private final NotificationService notifications;
+    private final CompanyIntegrationEnvResolver envResolver;
 
     public Status read() {
         return read(currentUser.getCurrentCompanyId());
@@ -47,6 +55,7 @@ public class LojaIntegradaService {
     @Transactional
     public Status save(String token, LocalDate expiresOn) {
         long company = currentUser.getCurrentCompanyId();
+        rejectIfServerManaged(company);
         if (token != null && (token.length() > 2048 || !token.matches("[!-~]+"))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Informe um Personal Token válido e sem espaços");
         }
@@ -71,11 +80,31 @@ public class LojaIntegradaService {
 
     public void remove() {
         long company = currentUser.getCurrentCompanyId();
+        rejectIfServerManaged(company);
         jdbc.update("delete from loja_integrada_settings where company_id = ?", company);
     }
 
     public Status test() {
         long company = currentUser.getCurrentCompanyId();
+        var env = envResolver.resolveLojaIntegrada(company);
+        if (env.managedByServer()) {
+            if (env.isIncomplete()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, env.errorMessage());
+            }
+            requireValidDate(env.expiresOn());
+            var outcome = client.test(env.token());
+            if (outcome != LojaIntegradaClient.Outcome.CONNECTED && notifications != null) {
+                notifications.notifyIntegrationError(company, "LOJA_INTEGRADA", "TEST_" + outcome.name(),
+                        switch (outcome) {
+                            case REJECTED -> "A Loja Integrada recusou o Personal Token configurado.";
+                            case RATE_LIMITED -> "Limite de requisições da Loja Integrada atingido durante o teste.";
+                            case INVALID_RESPONSE -> "A Loja Integrada retornou uma resposta inválida no teste de conexão.";
+                            default -> "Falha de comunicação ao testar a integração com a Loja Integrada.";
+                        });
+            }
+            return new Status(true, env.expiresOn(), validity(env.expiresOn()), outcome, OffsetDateTime.now(),
+                    null, readLastImport(company), true, false, null);
+        }
         var credential = requireCredential(company);
         var outcome = client.test(cipher.decrypt(credential.encryptedToken(), company, 0, PURPOSE));
         int updated = jdbc.update("""
@@ -101,8 +130,7 @@ public class LojaIntegradaService {
      * Returns the decrypted token of the current company after checking that it exists and is not expired.
      */
     public String requireToken() {
-        long company = currentUser.getCurrentCompanyId();
-        return cipher.decrypt(requireCredential(company).encryptedToken(), company, 0, PURPOSE);
+        return requireToken(currentUser.getCurrentCompanyId(), "importar");
     }
 
     String requireToken(String action) {
@@ -110,7 +138,33 @@ public class LojaIntegradaService {
     }
 
     String requireToken(long company, String action) {
+        var env = envResolver.resolveLojaIntegrada(company);
+        if (env.managedByServer()) {
+            if (env.isIncomplete()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, env.errorMessage());
+            }
+            requireValidDate(env.expiresOn());
+            return env.token();
+        }
         return cipher.decrypt(requireCredential(company, action).encryptedToken(), company, 0, PURPOSE);
+    }
+
+    private void rejectIfServerManaged(long company) {
+        if (envResolver.resolveLojaIntegrada(company).managedByServer()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "A integração com a Loja Integrada desta empresa é configurada pelo servidor e não pode ser alterada pela tela.");
+        }
+    }
+
+    private ImportSummary readLastImport(long company) {
+        return jdbc.query("""
+                select last_import_at, last_import_products, last_import_variants, last_import_skipped
+                from loja_integrada_settings where company_id = ? and last_import_at is not null
+                """, (row, index) -> new ImportSummary(
+                row.getObject("last_import_at", OffsetDateTime.class),
+                row.getInt("last_import_products"),
+                row.getInt("last_import_variants"),
+                row.getInt("last_import_skipped")), company).stream().findFirst().orElse(null);
     }
 
     private Credential requireCredential(long company) {
@@ -135,6 +189,15 @@ public class LojaIntegradaService {
     }
 
     public Status read(long company) {
+        var env = envResolver.resolveLojaIntegrada(company);
+        if (env.managedByServer()) {
+            if (env.isIncomplete()) {
+                return new Status(false, null, Validity.NOT_CONFIGURED, null, null, null,
+                        readLastImport(company), true, true, env.errorMessage());
+            }
+            return new Status(true, env.expiresOn(), validity(env.expiresOn()), null, null, null,
+                    readLastImport(company), true, false, null);
+        }
         return jdbc.query("""
                 select expires_on, last_test, last_test_at, last_configured_at,
                        last_import_at, last_import_products, last_import_variants, last_import_skipped

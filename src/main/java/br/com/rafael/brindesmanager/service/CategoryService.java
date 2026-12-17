@@ -16,6 +16,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.net.URI;
 import java.time.LocalDateTime;
 import java.util.List;
 
@@ -51,6 +52,7 @@ public class CategoryService {
         Category category = Category.builder()
                 .name(request.name())
                 .description(request.description())
+                .imageUrl(normalizeOptionalImageUrl(request.imageUrl()))
                 .company(user.getCompany())
                 .build();
 
@@ -87,6 +89,7 @@ public class CategoryService {
 
         category.setName(request.name());
         category.setDescription(request.description());
+        category.setImageUrl(normalizeOptionalImageUrl(request.imageUrl()));
         category.setUpdatedAt(LocalDateTime.now());
 
         Category updatedCategory = categoryRepository.save(category);
@@ -148,11 +151,30 @@ public class CategoryService {
                 );
     }
 
+    private String normalizeOptionalImageUrl(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return null;
+        }
+        String trimmed = rawUrl.trim();
+        try {
+            URI uri = URI.create(trimmed);
+            String scheme = uri.getScheme();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))
+                    || uri.getHost() == null || uri.getHost().isBlank()) {
+                throw new BusinessException("URL de imagem inválida. Utilize um endereço http:// ou https://.");
+            }
+            return trimmed;
+        } catch (IllegalArgumentException ex) {
+            throw new BusinessException("URL de imagem inválida.");
+        }
+    }
+
     private CategoryResponse toResponse(Category category) {
         return new CategoryResponse(
                 category.getId(),
                 category.getName(),
                 category.getDescription(),
+                category.getImageUrl(),
                 category.getActive(),
                 category.getSource(),
                 category.getCreatedAt(),
