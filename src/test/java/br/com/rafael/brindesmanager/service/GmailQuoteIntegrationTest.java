@@ -49,8 +49,6 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
             jdbc.update("delete from gmail_ignored_messages where company_id=?", company);
             jdbc.update("delete from store_quotes where company_id=?", company);
             jdbc.update("delete from gmail_settings where company_id=?", company);
-            jdbc.update("delete from loja_publication_variants where company_id=?", company);
-            jdbc.update("delete from loja_publications where company_id=?", company);
         }
     }
 
@@ -62,11 +60,6 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
         cleanup.add(other.company());
         long otherVariant = createProduct(other, "OTHER-001", "Squeeze", new BigDecimal("8.00"), "Squeezes").path("id").asLong();
         long variant = createProduct(owner, "01234A-AZC", "Caneca", new BigDecimal("5.00"), "Canecas").path("id").asLong();
-        long product = jdbc.queryForObject("select product_id from catalog_variants where id=?", Long.class, variant);
-        jdbc.update("insert into loja_publications(company_id,product_id,external_id,status) values (?,?,91,'PUBLISHED')",
-                owner.company(), product);
-        jdbc.update("insert into loja_publication_variants(company_id,product_id,variant_id,external_id) values (?,?,?,91)",
-                owner.company(), product, variant);
         jdbc.update("update customers set email=? where id=?", "cliente@example.test", owner.customer());
 
         // Configure & authorize Gmail OAuth
@@ -110,7 +103,7 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
         when(gmail.read(eq("renewed"), eq("messages"), contains(SENDER), isNull())).thenReturn(listing);
         String body = "Nome: Pessoa Fictícia\nOrçamento em texto livre";
         String html;
-        try (var fixture = getClass().getResourceAsStream("/gmail/loja-integrada-orcamento.html")) {
+        try (var fixture = getClass().getResourceAsStream("/gmail/orcamento-email.html")) {
             html = new String(fixture.readAllBytes(), StandardCharsets.UTF_8);
         }
         when(gmail.read("renewed", "messages/gmail-1", null, null)).thenReturn(message(body, html));
@@ -158,6 +151,7 @@ class GmailQuoteIntegrationTest extends CatalogIntegrationSupport {
         assertThat(createdOrderRes.getStatusCode()).isEqualTo(HttpStatus.CREATED);
         long orderId = createdOrderRes.getBody().path("id").asLong();
         assertThat(createdOrderRes.getBody().path("code").asText()).isEqualTo("000001");
+        assertThat(createdOrderRes.getBody().path("origin").asText()).isEqualTo("GMAIL");
         assertThat(createdOrderRes.getBody().path("unread").asBoolean()).isFalse();
 
         // Duplicate create-order is rejected with 409 Conflict

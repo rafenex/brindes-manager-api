@@ -12,7 +12,7 @@ class GmailQuoteParserTest {
     @Test
     void readsTheSanitizedStoreNotificationEvenWhenThereIsAPlainAlternative() throws Exception {
         String html;
-        try (var fixture = getClass().getResourceAsStream("/gmail/loja-integrada-orcamento.html")) {
+        try (var fixture = getClass().getResourceAsStream("/gmail/orcamento-email.html")) {
             html = new String(fixture.readAllBytes(), StandardCharsets.UTF_8);
         }
         String plain = "Nome: Pessoa Fictícia\nSolicitação em texto livre";

@@ -69,7 +69,7 @@ public class CustomerOrderService {
     }
 
     CustomerOrderResponse createFromQuote(CreateCustomerOrderRequest request, AppUser user, long sourceQuoteId) {
-        return createFromQuote(request, user, sourceQuoteId, "LOJA_INTEGRADA");
+        return createFromQuote(request, user, sourceQuoteId, "GMAIL");
     }
 
     CustomerOrderResponse createFromQuote(
@@ -94,7 +94,7 @@ public class CustomerOrderService {
                 : customerService.findActiveCustomerByIdAndCompany(request.customerId(), company);
 
         String resolvedOrigin = imported
-                ? (origin != null && !origin.isBlank() ? origin : "LOJA_INTEGRADA")
+                ? (origin != null && !origin.isBlank() ? origin : "GMAIL")
                 : "MANUAL";
 
         CustomerOrder order = CustomerOrder.builder()
@@ -206,7 +206,7 @@ public class CustomerOrderService {
     public CustomerOrderResponse findById(Long id) {
         CustomerOrder order = findActiveOrderByIdAndCurrentUser(id);
 
-        boolean fromQuote = "LOJA_INTEGRADA".equals(order.getOrigin()) || "SITE_PROPRIO".equals(order.getOrigin());
+        boolean fromQuote = "GMAIL".equals(order.getOrigin()) || "SITE_PROPRIO".equals(order.getOrigin());
         String message = fromQuote ? jdbc.query("""
                 select nullif(btrim(draft->>'message'),'') from store_quotes where company_id=? and order_id=?
                 """, (row, n) -> row.getString(1), order.getCompany().getId(), id)

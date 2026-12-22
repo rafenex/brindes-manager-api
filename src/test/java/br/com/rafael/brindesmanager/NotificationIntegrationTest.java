@@ -104,7 +104,7 @@ class NotificationIntegrationTest extends SupplierIntegrationSupport {
         assertThat(xbzFiltered.getBody().path("totalElements").asLong()).isEqualTo(1L);
         assertThat(xbzFiltered.getBody().path("items").get(0).path("message").asText())
                 .contains("3 produtos")
-                .contains("1 publicado na Loja Integrada");
+                .contains("1 publicado no Site próprio");
 
         // Admin A marks all as read -> Admin A has 0 unread, User A still has 4 unread
         var markAllRes = call(adminA, HttpMethod.PATCH, "/api/notifications/read-all", null, JsonNode.class);

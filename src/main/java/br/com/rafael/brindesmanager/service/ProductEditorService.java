@@ -449,10 +449,7 @@ public class ProductEditorService {
                        coalesce(cp.category_id, p.category_id) as category_id, cp.supplier_id, cp.sale_price, cp.image_urls, cp.updated_at,
                        cp.seo_title, cp.seo_description, cp.seo_slug,
                        cp.seo_title_custom, cp.seo_description_custom, cp.seo_slug_custom,
-                       (p.loja_integrada_id is not null or exists (
-                           select 1 from loja_publications lp
-                           where lp.company_id = cp.company_id and lp.product_id = p.id and lp.external_id is not null
-                       )) as seo_slug_locked
+                       false as seo_slug_locked
                 from catalog_company_products cp join catalog_products p on p.id = cp.product_id
                 where cp.company_id = ? and p.id = ? and p.active
                   and (p.owner_company_id = cp.company_id or p.owner_company_id is null)

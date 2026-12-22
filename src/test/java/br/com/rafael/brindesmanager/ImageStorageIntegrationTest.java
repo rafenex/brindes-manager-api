@@ -48,8 +48,6 @@ class ImageStorageIntegrationTest extends CatalogIntegrationSupport {
     @AfterEach
     void cleanupImages() {
         for (Long companyId : cleanupCompanies) {
-            jdbc.update("delete from loja_publication_images where company_id = ?", companyId);
-            jdbc.update("delete from loja_publications where company_id = ?", companyId);
             jdbc.update("update companies set logo_url = null where id = ?", companyId);
             jdbc.update("delete from stored_images where company_id = ?", companyId);
         }
@@ -124,13 +122,11 @@ class ImageStorageIntegrationTest extends CatalogIntegrationSupport {
                 .isEqualTo(HttpStatus.NO_CONTENT);
         verify(objectStorageClient, never()).deleteObject(anyString());
 
-        // 8. Image referenced in Loja Integrada publication -> delete blocked with 409 Conflict
-        long variantId = createProduct(companyA, "IMG-LI-01", "Caneca R2", new java.math.BigDecimal("10.00"), "Canecas").path("id").asLong();
+        // 8. Image referenced in an active product -> delete blocked with 409 Conflict
+        long variantId = createProduct(companyA, "IMG-REF-01", "Caneca R2", new java.math.BigDecimal("10.00"), "Canecas").path("id").asLong();
         long productId = jdbc.queryForObject("select product_id from catalog_variants where id = ?", Long.class, variantId);
-        jdbc.update("insert into loja_publications(company_id, product_id, external_id, status) values (?, ?, 777, 'PUBLISHED')",
-                companyA.company(), productId);
-        jdbc.update("insert into loja_publication_images(company_id, product_id, remote_product_id, url, position) values (?, ?, 777, ?, 0)",
-                companyA.company(), productId, largeImageUrl);
+        jdbc.update("update catalog_company_products set image_urls = to_jsonb(array[?::text]) where company_id = ? and product_id = ?",
+                largeImageUrl, companyA.company(), productId);
         assertThat(call(companyA.user(), HttpMethod.DELETE, "/api/images/" + largeImageId, null, String.class).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
 

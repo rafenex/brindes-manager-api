@@ -140,7 +140,7 @@ public class NotificationService {
                 NotificationCategory.NEW_QUOTE,
                 NotificationSeverity.INFO,
                 "Novo orçamento recebido",
-                "Novo orçamento recebido da Loja Integrada" + customerPart + ".",
+                "Novo orçamento recebido" + customerPart + ".",
                 "STORE_QUOTE",
                 quoteId,
                 "/quotes",
@@ -161,7 +161,7 @@ public class NotificationService {
                 NotificationCategory.NEW_QUOTE,
                 NotificationSeverity.INFO,
                 "Novo orçamento recebido",
-                "Orçamento da Loja Integrada" + customerPart + " vinculado ao Pedido #" + orderId + ".",
+                "Orçamento recebido" + customerPart + " vinculado ao Pedido #" + orderId + ".",
                 "STORE_QUOTE",
                 quoteId,
                 "/quotes",
@@ -182,7 +182,7 @@ public class NotificationService {
                 NotificationCategory.NEW_QUOTE,
                 NotificationSeverity.WARNING,
                 "Novo orçamento recebido",
-                "Solicitação da Loja Integrada" + customerPart + ": " + detail,
+                "Solicitação de orçamento" + customerPart + ": " + detail,
                 "STORE_QUOTE",
                 quoteId,
                 "/quotes",
@@ -277,9 +277,9 @@ public class NotificationService {
                 : total + " produtos deixaram de constar na sincronização do catálogo XBZ");
         if (published > 0) {
             msg.append(" (").append(published)
-                    .append(published == 1 ? " publicado na Loja Integrada)" : " publicados na Loja Integrada)");
+                    .append(published == 1 ? " publicado no Site próprio)" : " publicados no Site próprio)");
         } else {
-            msg.append(" (nenhum publicado na Loja Integrada)");
+            msg.append(" (nenhum publicado no Site próprio)");
         }
         if (removed.sampleNames() != null && !removed.sampleNames().isEmpty()) {
             msg.append(". Exemplos: ").append(String.join(", ", removed.sampleNames().stream().limit(3).toList()));
@@ -315,7 +315,6 @@ public class NotificationService {
         String providerLabel = switch (normalizedProvider) {
             case "XBZ" -> "XBZ";
             case "GMAIL" -> "Gmail";
-            case "LOJA_INTEGRADA" -> "Loja Integrada";
             default -> normalizedProvider;
         };
         String dedupKey = "integration:" + normalizedProvider + ":" + normalizedCode;
