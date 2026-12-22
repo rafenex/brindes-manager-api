@@ -5,18 +5,16 @@ import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
-import java.time.LocalDate;
-import java.time.format.DateTimeParseException;
 import java.util.List;
 import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * Resolves XBZ and Loja Integrada credentials per company and per integration from backend environment variables
- * using a stable company code suffix (e.g., XBZ_CNPJ_DVR, XBZ_API_KEY_DVR, LOJA_INTEGRADA_TOKEN_DVR).
+ * Resolves XBZ credentials per company from backend environment variables
+ * using a stable company code suffix (e.g., XBZ_CNPJ_DVR, XBZ_API_KEY_DVR).
  *
  * Strict non-mixing rule:
- * - If any variable for an integration is defined for the company's code, ONLY env variables are used for that
+ * - If any variable for XBZ is defined for the company's code, ONLY env variables are used for that
  *   integration (never combined with DB credentials). Missing required variables signal incomplete configuration.
  * - DB credentials are used as fallback ONLY when no env variable is defined for that company's integration.
  */
@@ -39,24 +37,6 @@ public class CompanyIntegrationEnvResolver {
 
         public static XbzEnvResolution incomplete(String message) {
             return new XbzEnvResolution(true, false, null, null, message);
-        }
-
-        public boolean isIncomplete() {
-            return managedByServer && !complete;
-        }
-    }
-
-    public record LojaEnvResolution(boolean managedByServer, boolean complete, String token, LocalDate expiresOn, String errorMessage) {
-        public static LojaEnvResolution notManaged() {
-            return new LojaEnvResolution(false, false, null, null, null);
-        }
-
-        public static LojaEnvResolution complete(String token, LocalDate expiresOn) {
-            return new LojaEnvResolution(true, true, token, expiresOn, null);
-        }
-
-        public static LojaEnvResolution incomplete(String message) {
-            return new LojaEnvResolution(true, false, null, null, message);
         }
 
         public boolean isIncomplete() {
@@ -116,35 +96,6 @@ public class CompanyIntegrationEnvResolver {
                     "Configuração XBZ incompleta no servidor: defina a variável " + apiKeyKey + ".");
         }
         return XbzEnvResolution.complete(cnpj, apiKey);
-    }
-
-    public LojaEnvResolution resolveLojaIntegrada(long companyId) {
-        String code = findCompanyCode(companyId);
-        if (code == null) {
-            return LojaEnvResolution.notManaged();
-        }
-        String tokenKey = "LOJA_INTEGRADA_TOKEN_" + code;
-        String expiresKey = "LOJA_INTEGRADA_TOKEN_EXPIRES_ON_" + code;
-        String token = trimmedProperty(tokenKey);
-        String expiresRaw = trimmedProperty(expiresKey);
-
-        if (token == null && expiresRaw == null) {
-            return LojaEnvResolution.notManaged();
-        }
-        if (token == null) {
-            return LojaEnvResolution.incomplete(
-                    "Configuração Loja Integrada incompleta no servidor: defina a variável " + tokenKey + ".");
-        }
-        LocalDate expiresOn = null;
-        if (expiresRaw != null) {
-            try {
-                expiresOn = LocalDate.parse(expiresRaw);
-            } catch (DateTimeParseException ex) {
-                return LojaEnvResolution.incomplete(
-                        "Configuração Loja Integrada inválida no servidor: " + expiresKey + " deve estar no formato AAAA-MM-DD.");
-            }
-        }
-        return LojaEnvResolution.complete(token, expiresOn);
     }
 
     private String trimmedProperty(String key) {

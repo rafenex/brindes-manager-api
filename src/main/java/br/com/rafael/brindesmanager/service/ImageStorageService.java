@@ -157,7 +157,7 @@ public class ImageStorageService {
         if (isUrlReferencedAnywhere(image.getPublicUrl())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
-                    "Esta imagem ainda está vinculada a um registro ativo ou publicação na Loja Integrada e não pode ser excluída."
+                    "Esta imagem ainda está vinculada a um registro ativo e não pode ser excluída."
             );
         }
 
@@ -169,7 +169,7 @@ public class ImageStorageService {
     /**
      * Agenda a verificação e limpeza segura de URLs removidas SOMENTE APÓS o commit da transação atual no banco.
      * Nunca exclui URLs externas (como XBZ) e nunca exclui arquivos ainda referenciados em produtos,
-     * variações, empresas ou publicações da Loja Integrada.
+     * variações, empresas ou banners do site.
      */
     public void scheduleCleanupAfterCommit(long companyId, Collection<String> candidateUrls) {
         if (candidateUrls == null || candidateUrls.isEmpty()) {
@@ -260,10 +260,6 @@ public class ImageStorageService {
                           and c.logo_url = ?
                     )
                     or exists(
-                        select 1 from loja_publication_images lpi
-                        where lpi.url = ?
-                    )
-                    or exists(
                         select 1 from product_instagram_posts pip
                         where pip.image_url = ?
                     )
@@ -302,7 +298,7 @@ public class ImageStorageService {
                         where b.image_url = ?
                     )
                 )
-                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
+                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
         return Boolean.TRUE.equals(referenced);
     }
 
@@ -391,10 +387,6 @@ public class ImageStorageService {
                       and not exists(
                           select 1 from company_site_banners b
                           where b.image_url = si.public_url
-                      )
-                      and not exists(
-                          select 1 from loja_publication_images lpi
-                          where lpi.url = si.public_url
                       )
                 )
                 """, Boolean.class, normalized);

@@ -354,7 +354,7 @@ public class StoreQuoteService {
 
         String orderOrigin = "SITE_PROPRIO".equalsIgnoreCase(quote.origin())
                 ? "SITE_PROPRIO"
-                : "LOJA_INTEGRADA";
+                : "GMAIL";
         CustomerOrderResponse order = orders.createFromQuote(request, actor, id, orderOrigin);
         jdbc.update("""
                 update store_quotes
@@ -476,31 +476,33 @@ public class StoreQuoteService {
                     case when cv.simple then coalesce(cp.display_reference,p.reference)
                          when cv.edited then coalesce(cv.display_reference,cp.display_reference,p.reference)
                          else v.reference end reference,
-                    cv.simple or coalesce(lv.external_id,v.loja_integrada_id)=lp.external_id as simple
+                    cv.simple as simple
                 from catalog_company_variants cv
                 join catalog_variants v on v.id=cv.variant_id
                 join catalog_products p on p.id=v.product_id
                 join catalog_company_products cp on cp.company_id=cv.company_id and cp.product_id=p.id
-                left join loja_publications lp on lp.company_id=cv.company_id and lp.product_id=p.id
-                left join loja_publication_variants lv on lv.company_id=cv.company_id and lv.product_id=p.id and lv.variant_id=v.id
-                where cv.company_id=? and (lv.external_id is not null or (p.owner_company_id=cv.company_id and v.loja_integrada_id is not null))
+                where cv.company_id=? and p.active and v.active and not cv.hidden
                 """, (r, n) -> new Candidate(r.getLong(1), r.getString(2), r.getString(3), r.getBoolean(4)), company);
     }
 
     private static Long matchSku(List<Candidate> candidates, String sku) {
         if (sku == null || sku.isBlank()) return null;
+        String target = normalizeSku(sku);
+        if (target.isEmpty()) return null;
         var matches = candidates.stream().filter(candidate -> {
-            String parent = candidate.parent().strip();
+            String parent = Objects.toString(candidate.parent(), "").strip();
             String reference = Objects.toString(candidate.reference(), "").strip();
             if (candidate.simple()) reference = parent;
             else if (reference.isEmpty() || reference.equalsIgnoreCase(parent)) reference = parent + "-" + candidate.id();
-            try {
-                return sku.strip().equalsIgnoreCase(LojaIntegradaPublicationService.normalizeSku(reference));
-            } catch (ResponseStatusException malformed) {
-                return false;
-            }
+            String normalizedRef = normalizeSku(reference);
+            return !normalizedRef.isEmpty() && target.equalsIgnoreCase(normalizedRef);
         }).map(Candidate::id).distinct().limit(2).toList();
         return matches.size() == 1 ? matches.getFirst() : null;
+    }
+
+    private static String normalizeSku(String raw) {
+        if (raw == null) return "";
+        return raw.strip().replaceAll("[^A-Za-z0-9._-]+", "-").replaceAll("^-+|-+$", "");
     }
 
     private Quote get(long company, long id, boolean lock) {

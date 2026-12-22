@@ -2,7 +2,6 @@ package br.com.rafael.brindesmanager.controller;
 
 import br.com.rafael.brindesmanager.repository.XbzCatalogSyncRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
-import br.com.rafael.brindesmanager.service.LojaIntegradaService;
 import br.com.rafael.brindesmanager.service.XbzCatalogSyncService;
 import br.com.rafael.brindesmanager.service.XbzSettingsService;
 import lombok.RequiredArgsConstructor;
@@ -21,7 +20,6 @@ public class IntegrationStatusController {
     private final XbzSettingsService xbz;
     private final XbzCatalogSyncRepository repository;
     private final XbzCatalogSyncService sync;
-    private final LojaIntegradaService loja;
 
     record XbzStatus(Long supplierId, XbzSettingsService.Settings settings,
                      XbzCatalogSyncRepository.Summary lastSync, XbzCatalogSyncRepository.Operation lastOperation) {}
@@ -54,20 +52,6 @@ public class IntegrationStatusController {
         var operation = sync.lastOperation(company);
         if (operation != null && !"CONNECTED".equals(operation.outcome())) {
             warnings.add("A última sincronização XBZ falhou. Consulte Integrações.");
-        }
-        var lojaStatus = loja.read(company);
-        if (lojaStatus.validity() == LojaIntegradaService.Validity.EXPIRED) {
-            warnings.add("O Personal Token da Loja Integrada expirou.");
-        } else {
-            String warning = switch (lojaStatus.lastTest()) {
-                case UNAVAILABLE -> "Falha de comunicação conhecida com a Loja Integrada.";
-                case INVALID_RESPONSE -> "A Loja Integrada retornou dados inválidos.";
-                case REJECTED -> "A Loja Integrada recusou a credencial.";
-                case RATE_LIMITED -> "O limite de consultas da Loja Integrada foi atingido.";
-                case CONNECTED -> null;
-                case null -> null;
-            };
-            if (warning != null) warnings.add(warning);
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(warnings);
     }

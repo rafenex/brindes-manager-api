@@ -225,7 +225,7 @@ public class CatalogQueryRepository {
                            cv.source_price, cp.sale_price, cv.confirmation_status, cv.simple,
                            s.name as supplier_name, cv.commercial_name, v.reference as source_reference,
                            v.image_url as supplier_image,
-                           (lv.external_id is not null or (p.loja_integrada_id is not null and v.loja_integrada_id is not null)) as linked_option,
+                           false as linked_option,
                            """ + STOCK_QUANTITY + """
                            as stock_quantity,
                            case when cv.confirmation_status = 'UNCONFIRMED' and cv.source_stock is not null
@@ -247,8 +247,6 @@ public class CatalogQueryRepository {
                         offset 0
                     ) cp on true
                     left join suppliers s on s.id = cp.supplier_id and s.company_id = cv.company_id
-                    left join loja_publication_variants lv on lv.company_id = cv.company_id
-                        and lv.product_id = v.product_id and lv.variant_id = v.id
                     """ + " where not cv.hidden" + (activeOnly ? " and v.active" : "")
                     + (supplierId != null ? " and s.id = ?" : "") + """
                      order by v.product_id, v.external_code nulls last, v.id
@@ -281,7 +279,7 @@ public class CatalogQueryRepository {
         var conditions = new ArrayList<String>();
         var arguments = new ArrayList<Object>();
         conditions.add("""
-                ((p.source in ('MANUAL', 'LOJA_INTEGRADA') and p.owner_company_id = ?)
+                ((p.source = 'MANUAL' and p.owner_company_id = ?)
                  or (p.source = 'XBZ' and vv.product_id is not null))
                 """);
         arguments.add(company);

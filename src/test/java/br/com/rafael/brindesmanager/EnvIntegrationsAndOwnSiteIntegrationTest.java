@@ -1,7 +1,6 @@
 package br.com.rafael.brindesmanager;
 
 import br.com.rafael.brindesmanager.repository.XbzCatalogSyncRepository;
-import br.com.rafael.brindesmanager.service.LojaIntegradaClient;
 import br.com.rafael.brindesmanager.service.XbzSupplierBootstrap;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
@@ -9,38 +8,27 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 @TestPropertySource(properties = {
         "XBZ_CNPJ_DVR=11111111000111",
         "XBZ_API_KEY_DVR=secret-xbz-dvr-042",
-        "LOJA_INTEGRADA_TOKEN_DVR=secret-loja-dvr-042",
-        "LOJA_INTEGRADA_TOKEN_EXPIRES_ON_DVR=2099-12-31",
         "XBZ_CNPJ_EMP2=22222222000122",
         "XBZ_API_KEY_EMP2=secret-xbz-emp2-042",
-        "LOJA_INTEGRADA_TOKEN_EMP2=secret-loja-emp2-042",
-        "XBZ_API_KEY_INC=secret-xbz-inc-only-key",
-        "LOJA_INTEGRADA_TOKEN_EXPIRES_ON_INC=2099-12-31"
+        "XBZ_API_KEY_INC=secret-xbz-inc-only-key"
 })
 class EnvIntegrationsAndOwnSiteIntegrationTest extends XbzCatalogTestFixtures {
 
     private static final String XBZ = "/api/integrations/xbz";
-    private static final String LOJA = "/api/integrations/loja-integrada";
 
     @Autowired
     private XbzSupplierBootstrap xbzSupplierBootstrap;
 
     @Autowired
     private XbzCatalogSyncRepository xbzCatalogSyncRepository;
-
-    @MockitoBean
-    private LojaIntegradaClient lojaClient;
 
     @Test
     void configuresTwoCompaniesViaEnvWithoutDuplicatingXbzSupplierAndSupportsSync() {
@@ -89,35 +77,12 @@ class EnvIntegrationsAndOwnSiteIntegrationTest extends XbzCatalogTestFixtures {
             long dvrSupplierId = dvrXbz.getBody().path("supplierId").asLong();
             assertThat(dvrSupplierId).isPositive();
 
-            // Check Loja Integrada read-only server-managed status (no secret leakage)
-            var dvrLoja = call(adminDvr, HttpMethod.GET, LOJA, null, JsonNode.class);
-            assertThat(dvrLoja.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(dvrLoja.getBody().path("configured").asBoolean()).isTrue();
-            assertThat(dvrLoja.getBody().path("managedByServer").asBoolean()).isTrue();
-            assertThat(dvrLoja.getBody().path("configurationIncomplete").asBoolean()).isFalse();
-            assertThat(dvrLoja.getBody().toString()).doesNotContain("secret-loja-dvr-042");
-
             // Reject manual PUT/DELETE when managed by server
             assertThat(call(adminDvr, HttpMethod.PUT, XBZ,
                     Map.of("authenticationCnpj", "99999999000199", "token", "override"), JsonNode.class)
                     .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
             assertThat(call(adminDvr, HttpMethod.DELETE, XBZ, null, String.class)
                     .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-            assertThat(call(adminDvr, HttpMethod.PUT, LOJA,
-                    Map.of("token", "override"), JsonNode.class)
-                    .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-            assertThat(call(adminDvr, HttpMethod.DELETE, LOJA, null, String.class)
-                    .getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
-
-            // Test Loja Integrada connection uses each company's isolated env token
-            when(lojaClient.test("secret-loja-dvr-042")).thenReturn(LojaIntegradaClient.Outcome.CONNECTED);
-            when(lojaClient.test("secret-loja-emp2-042")).thenReturn(LojaIntegradaClient.Outcome.CONNECTED);
-            assertThat(call(adminDvr, HttpMethod.POST, LOJA + "/test", null, JsonNode.class).getStatusCode())
-                    .isEqualTo(HttpStatus.OK);
-            assertThat(call(adminEmp2, HttpMethod.POST, LOJA + "/test", null, JsonNode.class).getStatusCode())
-                    .isEqualTo(HttpStatus.OK);
-            verify(lojaClient).test("secret-loja-dvr-042");
-            verify(lojaClient).test("secret-loja-emp2-042");
 
             // Scheduled targets include both env-configured companies
             var targetCompanyIds = xbzCatalogSyncRepository.configuredTargets().stream()
@@ -145,11 +110,8 @@ class EnvIntegrationsAndOwnSiteIntegrationTest extends XbzCatalogTestFixtures {
         assertThat(call(adminInc, HttpMethod.PUT, XBZ,
                 Map.of("authenticationCnpj", "33333333000133", "token", "db-xbz-token"), JsonNode.class)
                 .getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(call(adminInc, HttpMethod.PUT, LOJA,
-                Map.of("token", "db-loja-token", "expiresOn", "2099-12-31"), JsonNode.class)
-                .getStatusCode()).isEqualTo(HttpStatus.OK);
 
-        // Assign code INC which has partial env vars (XBZ_API_KEY_INC without CNPJ; LOJA expiresOn without token)
+        // Assign code INC which has partial env vars (XBZ_API_KEY_INC without CNPJ)
         jdbc.update("update companies set code = 'INC' where id = ?", companyInc);
 
         try {
@@ -160,13 +122,6 @@ class EnvIntegrationsAndOwnSiteIntegrationTest extends XbzCatalogTestFixtures {
             assertThat(xbzStatus.getBody().path("settings").path("configurationIncomplete").asBoolean()).isTrue();
             assertThat(xbzStatus.getBody().path("settings").path("configurationMessage").asText()).contains("XBZ_CNPJ_INC");
 
-            var lojaStatus = call(adminInc, HttpMethod.GET, LOJA, null, JsonNode.class);
-            assertThat(lojaStatus.getStatusCode()).isEqualTo(HttpStatus.OK);
-            assertThat(lojaStatus.getBody().path("managedByServer").asBoolean()).isTrue();
-            assertThat(lojaStatus.getBody().path("configured").asBoolean()).isFalse();
-            assertThat(lojaStatus.getBody().path("configurationIncomplete").asBoolean()).isTrue();
-            assertThat(lojaStatus.getBody().path("configurationMessage").asText()).contains("LOJA_INTEGRADA_TOKEN_INC");
-
             // Must NOT be included in scheduled XBZ sync targets when env is incomplete
             var targetCompanyIds = xbzCatalogSyncRepository.configuredTargets().stream()
                     .map(XbzCatalogSyncRepository.Target::companyId)
@@ -174,12 +129,11 @@ class EnvIntegrationsAndOwnSiteIntegrationTest extends XbzCatalogTestFixtures {
             assertThat(targetCompanyIds).doesNotContain(companyInc);
         } finally {
             jdbc.update("update companies set code = null where id = ?", companyInc);
-            jdbc.update("delete from loja_integrada_settings where company_id = ?", companyInc);
         }
     }
 
     @Test
-    void ownSiteChannelIsIndependentPerCompanyAndFromLojaIntegrada() {
+    void ownSiteChannelIsIndependentPerCompany() {
         var adminA = register();
         long companyA = company(adminA);
         trackCatalogCompany(companyA);
@@ -233,33 +187,23 @@ class EnvIntegrationsAndOwnSiteIntegrationTest extends XbzCatalogTestFixtures {
             assertThat(published.getBody().path("ownSitePublished").asBoolean()).isTrue();
             assertThat(published.getBody().path("ownSitePublishedAt").asText()).isNotBlank();
 
-            // Verify catalog reflects ownSitePublished = true on A, NOT_PUBLISHED on Loja Integrada, and false on B
+            // Verify catalog reflects ownSitePublished = true on A and false on B
             var catalogA = call(adminA, HttpMethod.GET, "/api/catalog?q=CSP-A-042", null, JsonNode.class);
             assertThat(catalogA.getStatusCode()).isEqualTo(HttpStatus.OK);
             JsonNode itemA = catalogA.getBody().path("items").get(0);
             assertThat(itemA.path("ownSitePublished").asBoolean()).isTrue();
-            assertThat(itemA.path("publicationStatus").asText()).isEqualTo("NOT_PUBLISHED");
 
             var catalogB = call(adminB, HttpMethod.GET, "/api/catalog?q=CSP-B-042", null, JsonNode.class);
             assertThat(catalogB.getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(catalogB.getBody().path("items").get(0).path("ownSitePublished").asBoolean()).isFalse();
 
-            // Simulate Loja Integrada PUBLISHED state on Product A, then withdraw from Own Site
-            jdbc.update("""
-                    insert into loja_publications (company_id, product_id, status, external_id, attempted_at)
-                    values (?, ?, 'PUBLISHED', 999042, clock_timestamp())
-                    on conflict (company_id, product_id) do update set status = 'PUBLISHED', external_id = 999042
-                    """, companyA, productA);
-
             var withdrawn = call(adminA, HttpMethod.POST, "/api/catalog/" + productA + "/site-proprio/retirar", null, JsonNode.class);
             assertThat(withdrawn.getStatusCode()).isEqualTo(HttpStatus.OK);
             assertThat(withdrawn.getBody().path("ownSitePublished").asBoolean()).isFalse();
 
-            // Loja Integrada remains PUBLISHED while ownSitePublished is false
             var catalogAAfter = call(adminA, HttpMethod.GET, "/api/catalog?q=CSP-A-042", null, JsonNode.class);
             JsonNode itemAAfter = catalogAAfter.getBody().path("items").get(0);
             assertThat(itemAAfter.path("ownSitePublished").asBoolean()).isFalse();
-            assertThat(itemAAfter.path("publicationStatus").asText()).isEqualTo("PUBLISHED");
 
             // Inactive product cannot be published on Own Site
             jdbc.update("update catalog_products set active = false where id = ?", productA);
@@ -270,7 +214,6 @@ class EnvIntegrationsAndOwnSiteIntegrationTest extends XbzCatalogTestFixtures {
             assertThat(call(adminB, HttpMethod.POST, "/api/catalog/" + productA + "/site-proprio/publicar", null, String.class)
                     .getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
         } finally {
-            jdbc.update("delete from loja_publications where company_id in (?, ?)", companyA, companyB);
             jdbc.update("delete from catalog_company_variants where company_id in (?, ?)", companyA, companyB);
             jdbc.update("delete from catalog_company_products where company_id in (?, ?)", companyA, companyB);
             jdbc.update("delete from catalog_variants where owner_company_id in (?, ?)", companyA, companyB);

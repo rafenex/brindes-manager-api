@@ -154,9 +154,8 @@ public class XbzCatalogSyncRepository {
                 join catalog_variants v on v.id = cv.variant_id
                 join catalog_products p on p.id = v.product_id
                 join catalog_company_products cp on cp.company_id = cv.company_id and cp.product_id = p.id
-                join loja_publications lp on lp.company_id = cv.company_id and lp.product_id = p.id
                 where cv.company_id = ? and p.source = 'XBZ' and v.active and not cv.hidden
-                  and v.external_code is not null and lp.status = 'PUBLISHED'
+                  and v.external_code is not null and cp.own_site_published = true
                 """, rs -> {
             Long stock = rs.getObject("source_stock") == null ? null : rs.getLong("source_stock");
             previousByCode.put(rs.getString("external_code"), new PublishedVariantSnapshot(
@@ -200,17 +199,16 @@ public class XbzCatalogSyncRepository {
             var statement = connection.prepareStatement("""
                     select p.id as product_id,
                            coalesce(cp.display_reference, p.reference, cp.display_name, p.name) as label,
-                           coalesce(lp.status = 'PUBLISHED', false) as published
+                           coalesce(cp.own_site_published, false) as published
                     from catalog_company_variants cv
                     join catalog_variants v on v.id = cv.variant_id
                     join catalog_products p on p.id = v.product_id
                     join catalog_company_products cp on cp.company_id = cv.company_id and cp.product_id = p.id
-                    left join loja_publications lp on lp.company_id = cv.company_id and lp.product_id = p.id
                     where cv.company_id = ? and p.source = 'XBZ' and v.active and not cv.hidden
-                    group by p.id, cp.display_reference, p.reference, cp.display_name, p.name, lp.status
+                    group by p.id, cp.display_reference, p.reference, cp.display_name, p.name, cp.own_site_published
                     having bool_or(cv.confirmation_status = 'PRESENT')
                        and not bool_or(v.external_code = any (?))
-                    order by coalesce(lp.status = 'PUBLISHED', false) desc, p.id asc
+                    order by coalesce(cp.own_site_published, false) desc, p.id asc
                     """);
             statement.setLong(1, company);
             statement.setArray(2, connection.createArrayOf("text", incomingCodes));
