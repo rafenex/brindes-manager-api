@@ -2,6 +2,7 @@ package br.com.rafael.brindesmanager.service;
 
 import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.repository.CatalogQueryRepository;
+import br.com.rafael.brindesmanager.repository.CatalogQueryRepository.LinkedCompany;
 import br.com.rafael.brindesmanager.repository.CatalogQueryRepository.Variant;
 import br.com.rafael.brindesmanager.repository.XbzCatalogSyncRepository.Summary;
 import lombok.RequiredArgsConstructor;
@@ -21,7 +22,16 @@ public class CatalogQueryService {
     public record Item(Long id, String source, String reference, String name, String description,
                        Boolean active, Long categoryId, String categoryName,
                        BigDecimal markupPercent, List<String> imageUrls, List<Variant> variants,
-                       boolean ownSitePublished) {}
+                       boolean ownSitePublished, String sharingScope, boolean shared,
+                       List<LinkedCompany> linkedCompanies, boolean canEditCore) {
+        public Item(Long id, String source, String reference, String name, String description,
+                    Boolean active, Long categoryId, String categoryName,
+                    BigDecimal markupPercent, List<String> imageUrls, List<Variant> variants,
+                    boolean ownSitePublished) {
+            this(id, source, reference, name, description, active, categoryId, categoryName,
+                    markupPercent, imageUrls, variants, ownSitePublished, "EXCLUSIVE", false, List.of(), true);
+        }
+    }
 
     public record Page(List<Item> items, int page, int size, long totalItems, Summary lastSync) {}
 
@@ -56,6 +66,13 @@ public class CatalogQueryService {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Page read(long company, int page, int size, String query, String source, Boolean priced,
                      boolean orderSelection, Long supplierId, Long categoryId, CatalogQueryRepository.Sort sort) {
+        return read(company, page, size, query, source, priced, orderSelection, supplierId, categoryId, sort, false);
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Page read(long company, int page, int size, String query, String source, Boolean priced,
+                     boolean orderSelection, Long supplierId, Long categoryId, CatalogQueryRepository.Sort sort,
+                     boolean includeSharingDetails) {
         if (page < 0 || size < 1 || size > 100) {
             throw new BusinessException("Paginação inválida");
         }
@@ -71,11 +88,20 @@ public class CatalogQueryService {
         for (var result : matchingVariants) {
             variants.computeIfAbsent(result.productId(), ignored -> new ArrayList<>()).add(result.variant());
         }
+        var linkedMap = includeSharingDetails
+                ? catalog.linkedCompaniesByProductIds(groups.stream().map(CatalogQueryRepository.Group::id).toList())
+                : java.util.Map.<Long, List<LinkedCompany>>of();
         var items = groups.stream().map(group -> {
             var productVariants = variants.getOrDefault(group.id(), List.of());
+            String scope = group.sharingScope() == null ? "EXCLUSIVE" : group.sharingScope();
+            boolean shared = "SHARED".equals(scope);
+            List<LinkedCompany> linkedCompanies = includeSharingDetails
+                    ? linkedMap.getOrDefault(group.id(), List.of())
+                    : List.of();
+            boolean canEditCore = includeSharingDetails || !shared;
             return new Item(group.id(), group.source(), group.reference(), group.name(), group.description(),
                     group.active(), group.categoryId(), group.categoryName(), group.markupPercent(), group.imageUrls(),
-                    productVariants, group.ownSitePublished());
+                    productVariants, group.ownSitePublished(), scope, shared, linkedCompanies, canEditCore);
         }).toList();
         return new Page(items, page, size, groupPage.total(), groupPage.lastSync());
     }

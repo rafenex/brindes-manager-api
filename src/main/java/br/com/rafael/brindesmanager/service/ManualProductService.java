@@ -54,7 +54,7 @@ public class ManualProductService {
                 request.description());
         CatalogVariant variant = createVariant(product, company, request.reference(), request.name(),
                 request.description());
-        link(company.getId(), product.getId(), variant.getId(), request.basePrice(), supplier);
+        link(company.getId(), product.getId(), variant.getId(), category.getId(), request.basePrice(), supplier);
         return response(product, variant, category, request.basePrice(), supplier);
     }
 
@@ -67,7 +67,7 @@ public class ManualProductService {
 
         CatalogProduct product = createProduct(company, category, reference, name, description);
         CatalogVariant variant = createVariant(product, company, reference, name, description);
-        link(company.getId(), product.getId(), variant.getId(), basePrice, supplier);
+        link(company.getId(), product.getId(), variant.getId(), category.getId(), basePrice, supplier);
         return new ResolvedVariant(variant, product.getReference(), product.getName());
     }
 
@@ -75,20 +75,26 @@ public class ManualProductService {
     public List<ProductResponse> findAll(Long categoryId) {
         Long companyId = currentUserService.getCurrentCompanyId();
         String sql = """
-                select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,
-                       p.category_id, c.name as category_name, p.created_at, p.updated_at,
+                select v.id as variant_id, p.id as product_id, coalesce(cp.display_reference, p.reference) as reference,
+                       coalesce(nullif(btrim(cp.display_name), ''), nullif(btrim(p.shared_name), ''), p.name, p.reference) as name,
+                       coalesce(nullif(btrim(cp.display_description), ''), nullif(btrim(p.shared_description), ''), p.description) as description,
+                       (p.active and cp.active) as active,
+                       coalesce(cp.category_id, p.category_id) as category_id, c.name as category_name, p.created_at, p.updated_at,
                        cp.sale_price as base_price, cp.supplier_id
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
-                left join categories c on c.id = p.category_id
                 join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
                 join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
-                where v.owner_company_id = ? and p.source = 'MANUAL' and v.active and p.active and not cv.hidden
-                """ + (categoryId == null ? "" : " and p.category_id = ?\n")
-                + " order by lower(coalesce(p.name, p.reference)), p.reference";
+                left join categories c on c.id = coalesce(cp.category_id, p.category_id)
+                where (v.owner_company_id = ? or exists (
+                        select 1 from catalog_product_shares s
+                        where s.product_id = p.id and s.company_id = ? and s.active = true
+                    )) and p.source = 'MANUAL' and v.active and p.active and cp.active and not cv.hidden
+                """ + (categoryId == null ? "" : " and coalesce(cp.category_id, p.category_id) = ?\n")
+                + " order by lower(coalesce(cp.display_name, p.shared_name, p.name, p.reference)), p.reference";
         Object[] args = categoryId == null
-                ? new Object[]{companyId, companyId}
-                : new Object[]{companyId, companyId, categoryId};
+                ? new Object[]{companyId, companyId, companyId}
+                : new Object[]{companyId, companyId, companyId, categoryId};
         return jdbc.query(sql, (rs, row) -> response(rs), args);
     }
 
@@ -96,16 +102,22 @@ public class ManualProductService {
     public ProductResponse findById(Long id) {
         Long companyId = currentUserService.getCurrentCompanyId();
         return jdbc.query("""
-                select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,
-                       p.category_id, c.name as category_name, p.created_at, p.updated_at,
+                select v.id as variant_id, p.id as product_id, coalesce(cp.display_reference, p.reference) as reference,
+                       coalesce(nullif(btrim(cp.display_name), ''), nullif(btrim(p.shared_name), ''), p.name, p.reference) as name,
+                       coalesce(nullif(btrim(cp.display_description), ''), nullif(btrim(p.shared_description), ''), p.description) as description,
+                       (p.active and cp.active) as active,
+                       coalesce(cp.category_id, p.category_id) as category_id, c.name as category_name, p.created_at, p.updated_at,
                        cp.sale_price as base_price, cp.supplier_id
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
-                left join categories c on c.id = p.category_id
                 join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
                 join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
-                where v.id = ? and v.owner_company_id = ? and p.source = 'MANUAL' and v.active and p.active and not cv.hidden
-                """, (rs, row) -> response(rs), companyId, id, companyId).stream().findFirst()
+                left join categories c on c.id = coalesce(cp.category_id, p.category_id)
+                where v.id = ? and (v.owner_company_id = ? or exists (
+                        select 1 from catalog_product_shares s
+                        where s.product_id = p.id and s.company_id = ? and s.active = true
+                    )) and p.source = 'MANUAL' and v.active and p.active and cp.active and not cv.hidden
+                """, (rs, row) -> response(rs), companyId, id, companyId, companyId).stream().findFirst()
                 .orElseThrow(() -> new NotFoundException("Produto não encontrado"));
     }
 
@@ -162,14 +174,36 @@ public class ManualProductService {
                 ) imgs
                 where u is not null and btrim(u) <> ''
                 """, String.class, companyId, current.productId(), companyId, current.productId(), current.productId(), companyId);
+        Boolean isSharedOrMultiLinked = jdbc.queryForObject("""
+                select (
+                    exists(select 1 from catalog_products where id = ? and sharing_scope = 'SHARED')
+                    or exists(select 1 from catalog_company_products where product_id = ? and company_id <> ? and active = true)
+                    or exists(select 1 from catalog_product_shares where product_id = ? and company_id <> ? and active = true)
+                )
+                """, Boolean.class, current.productId(), current.productId(), companyId, current.productId(), companyId);
+
         jdbc.update("""
-                update catalog_products set active = false, updated_at = now()
-                where id = ? and owner_company_id = ? and source = 'MANUAL'
-                """, current.productId(), companyId);
+                update catalog_company_products
+                set active = false, own_site_published = false, own_site_published_at = null,
+                    unlinked_at = now(), updated_at = now()
+                where company_id = ? and product_id = ?
+                """, companyId, current.productId());
         jdbc.update("""
-                update catalog_variants set active = false, updated_at = now()
-                where product_id = ? and owner_company_id = ?
+                update catalog_product_shares
+                set active = false, revoked_at = now()
+                where product_id = ? and company_id = ? and active = true
                 """, current.productId(), companyId);
+
+        if (!Boolean.TRUE.equals(isSharedOrMultiLinked)) {
+            jdbc.update("""
+                    update catalog_products set active = false, updated_at = now()
+                    where id = ? and owner_company_id = ? and source = 'MANUAL'
+                    """, current.productId(), companyId);
+            jdbc.update("""
+                    update catalog_variants set active = false, updated_at = now()
+                    where product_id = ? and owner_company_id = ?
+                    """, current.productId(), companyId);
+        }
         imageStorageService.scheduleCleanupAfterCommit(companyId, candidateUrls);
     }
 
@@ -194,17 +228,23 @@ public class ManualProductService {
 
     private ManualRow requireRow(Long companyId, Long id, boolean activeOnly) {
         String sql = """
-                select v.id as variant_id, p.id as product_id, p.reference, p.name, p.description, p.active,
-                       p.category_id, c.name as category_name, p.created_at, p.updated_at,
+                select v.id as variant_id, p.id as product_id, coalesce(cp.display_reference, p.reference) as reference,
+                       coalesce(nullif(btrim(cp.display_name), ''), nullif(btrim(p.shared_name), ''), p.name, p.reference) as name,
+                       coalesce(nullif(btrim(cp.display_description), ''), nullif(btrim(p.shared_description), ''), p.description) as description,
+                       (p.active and cp.active) as active,
+                       coalesce(cp.category_id, p.category_id) as category_id, c.name as category_name, p.created_at, p.updated_at,
                        cp.sale_price as base_price, cp.supplier_id
                 from catalog_variants v
                 join catalog_products p on p.id = v.product_id
-                left join categories c on c.id = p.category_id
                 join catalog_company_products cp on cp.product_id = p.id and cp.company_id = ?
                 join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
-                where v.id = ? and v.owner_company_id = ? and p.source = 'MANUAL'
-                """ + (activeOnly ? " and v.active and p.active and not cv.hidden" : "");
-        return jdbc.query(sql, (rs, row) -> row(rs), companyId, id, companyId).stream().findFirst()
+                left join categories c on c.id = coalesce(cp.category_id, p.category_id)
+                where v.id = ? and (v.owner_company_id = ? or exists (
+                        select 1 from catalog_product_shares s
+                        where s.product_id = p.id and s.company_id = ? and s.active = true
+                    )) and p.source = 'MANUAL'
+                """ + (activeOnly ? " and v.active and p.active and cp.active and not cv.hidden" : "");
+        return jdbc.query(sql, (rs, row) -> row(rs), companyId, id, companyId, companyId).stream().findFirst()
                 .orElseThrow(() -> new NotFoundException("Produto não encontrado"));
     }
 
@@ -247,11 +287,11 @@ public class ManualProductService {
                 .build());
     }
 
-    private void link(Long companyId, Long productId, Long variantId, BigDecimal salePrice, long supplier) {
+    private void link(Long companyId, Long productId, Long variantId, Long categoryId, BigDecimal salePrice, long supplier) {
         jdbc.update("""
-                insert into catalog_company_products (company_id, product_id, sale_price, supplier_id)
-                values (?, ?, ?, ?) on conflict (company_id, product_id) do nothing
-                """, companyId, productId, salePrice, supplier);
+                insert into catalog_company_products (company_id, product_id, category_id, sale_price, supplier_id, active)
+                values (?, ?, ?, ?, ?, true) on conflict (company_id, product_id) do nothing
+                """, companyId, productId, categoryId, salePrice, supplier);
         jdbc.update("""
                 insert into catalog_company_variants (company_id, variant_id, simple, confirmation_status)
                 values (?, ?, true, 'PRESENT')

@@ -48,8 +48,14 @@ public class StoredImage {
     @Column(name = "deleted_at")
     private OffsetDateTime deletedAt;
 
+    @Column(nullable = false)
+    private Boolean shared;
+
     @PrePersist
     public void prePersist() {
+        if (this.shared == null) {
+            this.shared = false;
+        }
         if (this.createdAt == null) {
             this.createdAt = OffsetDateTime.now();
         }

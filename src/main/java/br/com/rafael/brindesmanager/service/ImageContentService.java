@@ -94,6 +94,9 @@ public class ImageContentService {
         }
         StoredImage stored = storedImageRepository
                 .findFirstByCompanyIdAndPublicUrlAndDeletedAtIsNull(companyId, publicUrl.trim())
+                .or(() -> storedImageRepository
+                        .findFirstByPublicUrlAndSharedTrueAndDeletedAtIsNull(publicUrl.trim())
+                        .filter(img -> img.getObjectKey() == null || !img.getObjectKey().matches("^companies/\\d+/private/.*")))
                 .orElseThrow(() -> new NotFoundException("Imagem não encontrada para esta empresa."));
 
         if (objectStorageClient != null) {

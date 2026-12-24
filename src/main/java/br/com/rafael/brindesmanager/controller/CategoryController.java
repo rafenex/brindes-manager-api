@@ -3,6 +3,7 @@ package br.com.rafael.brindesmanager.controller;
 import br.com.rafael.brindesmanager.dto.request.CategoryRequest;
 import br.com.rafael.brindesmanager.dto.response.CategoryDropdownResponse;
 import br.com.rafael.brindesmanager.dto.response.CategoryResponse;
+import br.com.rafael.brindesmanager.security.CatalogAccessResolver;
 import br.com.rafael.brindesmanager.service.CategoryService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +18,7 @@ import java.util.List;
 public class CategoryController {
 
     private final CategoryService categoryService;
+    private final CatalogAccessResolver accessResolver;
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -25,8 +27,11 @@ public class CategoryController {
     }
 
     @GetMapping
-    public List<CategoryResponse> findAll() {
-        return categoryService.findAll();
+    public List<CategoryResponse> findAll(@RequestParam(required = false) Long companyId) {
+        if (companyId == null) {
+            return categoryService.findAll();
+        }
+        return categoryService.findAllByCompanyId(accessResolver.resolveCompanyId(companyId));
     }
 
     @GetMapping("/{id}")

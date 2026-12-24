@@ -108,8 +108,13 @@ public abstract class CatalogIntegrationSupport extends XbzCatalogTestFixtures {
             jdbc.update("delete from order_items where order_id in (select id from customer_orders where company_id = ?)",
                     company);
             jdbc.update("delete from customer_orders where company_id = ?", company);
+            jdbc.update("delete from catalog_product_shares where company_id = ? or source_company_id = ?", company, company);
+            jdbc.update("delete from catalog_product_shares where product_id in (select id from catalog_products where owner_company_id = ?)",
+                    company);
             jdbc.update("delete from catalog_company_variants where company_id = ?", company);
             jdbc.update("delete from catalog_company_products where company_id = ?", company);
+        }
+        for (Long company : catalogCompanies) {
             jdbc.update("delete from catalog_variants where owner_company_id = ?", company);
             jdbc.update("delete from catalog_products where owner_company_id = ?", company);
             jdbc.update("delete from catalog_syncs where company_id = ?", company);

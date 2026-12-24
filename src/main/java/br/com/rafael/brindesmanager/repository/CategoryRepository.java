@@ -33,7 +33,7 @@ public interface CategoryRepository extends JpaRepository<Category, Long> {
                 WHERE owner_company_id = :companyId AND category_id = :categoryId
                 UNION ALL
                 SELECT 1 FROM catalog_company_products
-                WHERE company_id = :companyId AND category_id = :categoryId
+                WHERE company_id = :companyId AND category_id = :categoryId AND active = true
             )
             """, nativeQuery = true)
     boolean hasLinkedProducts(@Param("companyId") Long companyId, @Param("categoryId") Long categoryId);

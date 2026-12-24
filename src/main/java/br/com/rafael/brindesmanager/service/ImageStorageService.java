@@ -12,6 +12,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -150,9 +151,55 @@ public class ImageStorageService {
     }
 
     @Transactional
+    public void markUrlsAsShared(Collection<String> urls) {
+        if (urls == null || urls.isEmpty()) {
+            return;
+        }
+        List<String> clean = urls.stream()
+                .filter(u -> u != null && !u.isBlank())
+                .map(String::trim)
+                .distinct()
+                .toList();
+        if (clean.isEmpty()) {
+            return;
+        }
+        jdbc.update(connection -> {
+            var ps = connection.prepareStatement("""
+                    update stored_images
+                    set shared = true
+                    where public_url = any (?)
+                      and deleted_at is null
+                      and object_key not like 'companies/%/private/%'
+                    """);
+            ps.setArray(1, connection.createArrayOf("text", clean.toArray(String[]::new)));
+            return ps;
+        });
+    }
+
+    @Transactional
     public void deleteById(long companyId, long imageId) {
-        StoredImage image = storedImageRepository.findByIdAndCompanyIdAndDeletedAtIsNull(imageId, companyId)
-                .orElseThrow(() -> new NotFoundException("Imagem não encontrada."));
+        deleteById(companyId, imageId, false);
+    }
+
+    @Transactional
+    public void deleteById(long companyId, long imageId, boolean isSuperAdmin) {
+        StoredImage image;
+        if (isSuperAdmin) {
+            image = storedImageRepository.findByIdAndDeletedAtIsNull(imageId)
+                    .orElseThrow(() -> new NotFoundException("Imagem não encontrada."));
+        } else {
+            image = storedImageRepository.findByIdAndCompanyIdAndDeletedAtIsNull(imageId, companyId)
+                    .orElseGet(() -> {
+                        var any = storedImageRepository.findByIdAndDeletedAtIsNull(imageId);
+                        if (any.isPresent() && Boolean.TRUE.equals(any.get().getShared())) {
+                            throw new AccessDeniedException("Apenas SUPER_ADMIN pode excluir imagens centrais compartilhadas.");
+                        }
+                        throw new NotFoundException("Imagem não encontrada.");
+                    });
+            if (Boolean.TRUE.equals(image.getShared())) {
+                throw new AccessDeniedException("Apenas SUPER_ADMIN pode excluir imagens centrais compartilhadas.");
+            }
+        }
 
         if (isUrlReferencedAnywhere(image.getPublicUrl())) {
             throw new ResponseStatusException(
@@ -164,6 +211,53 @@ public class ImageStorageService {
         objectStorageClient.deleteObject(image.getObjectKey());
         image.setDeletedAt(OffsetDateTime.now());
         storedImageRepository.save(image);
+    }
+
+    public void scheduleGlobalCleanupAfterCommit(Collection<String> candidateUrls) {
+        if (candidateUrls == null || candidateUrls.isEmpty()) {
+            return;
+        }
+        Set<String> normalized = new LinkedHashSet<>();
+        for (String url : candidateUrls) {
+            if (url != null && !url.isBlank()) {
+                normalized.add(url.trim());
+            }
+        }
+        if (normalized.isEmpty()) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cleanupUnusedGlobalUrls(normalized);
+                }
+            });
+        } else {
+            cleanupUnusedGlobalUrls(normalized);
+        }
+    }
+
+    private void cleanupUnusedGlobalUrls(Collection<String> candidateUrls) {
+        TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        tx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        tx.executeWithoutResult(status -> {
+            List<StoredImage> managedImages = storedImageRepository
+                    .findAllByPublicUrlInAndDeletedAtIsNull(candidateUrls);
+            for (StoredImage image : managedImages) {
+                if (isUrlReferencedAnywhere(image.getPublicUrl())) {
+                    continue;
+                }
+                try {
+                    objectStorageClient.deleteObject(image.getObjectKey());
+                    image.setDeletedAt(OffsetDateTime.now());
+                    storedImageRepository.save(image);
+                } catch (Exception ex) {
+                    log.warn("Could not delete unreferenced global stored object '{}' after commit: {}",
+                            image.getObjectKey(), ex.getMessage());
+                }
+            }
+        });
     }
 
     /**
@@ -231,9 +325,24 @@ public class ImageStorageService {
         Boolean referenced = jdbc.queryForObject("""
                 select (
                     exists(
+                        select 1 from catalog_products p
+                        where p.active
+                          and p.image_urls is not null
+                          and exists (select 1 from jsonb_array_elements_text(p.image_urls) u where u = ?)
+                    )
+                    or exists(
+                        select 1 from catalog_variants v
+                        join catalog_products p on p.id = v.product_id
+                        where p.active
+                          and v.active
+                          and v.image_urls is not null
+                          and exists (select 1 from jsonb_array_elements_text(v.image_urls) u where u = ?)
+                    )
+                    or exists(
                         select 1 from catalog_company_products cp
                         join catalog_products p on p.id = cp.product_id
                         where p.active
+                          and cp.active
                           and cp.image_urls is not null
                           and exists (select 1 from jsonb_array_elements_text(cp.image_urls) u where u = ?)
                     )
@@ -241,7 +350,9 @@ public class ImageStorageService {
                         select 1 from catalog_company_variants cv
                         join catalog_variants v on v.id = cv.variant_id
                         join catalog_products p on p.id = v.product_id
+                        join catalog_company_products cp on cp.company_id = cv.company_id and cp.product_id = p.id
                         where p.active
+                          and cp.active
                           and v.active
                           and not cv.hidden
                           and cv.image_urls is not null
@@ -298,7 +409,7 @@ public class ImageStorageService {
                         where b.image_url = ?
                     )
                 )
-                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
+                """, Boolean.class, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl, publicUrl);
         return Boolean.TRUE.equals(referenced);
     }
 

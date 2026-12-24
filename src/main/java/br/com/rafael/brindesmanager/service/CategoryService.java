@@ -9,6 +9,7 @@ import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.CategoryNameConflictException;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.repository.CategoryRepository;
+import br.com.rafael.brindesmanager.repository.CompanyRepository;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -25,6 +26,7 @@ import java.util.List;
 public class CategoryService {
 
     private final CategoryRepository categoryRepository;
+    private final CompanyRepository companyRepository;
     private final CurrentUserService currentUserService;
 
     @Transactional
@@ -39,6 +41,20 @@ public class CategoryService {
     @Transactional
     public Category createForProduct(String name) {
         return createCategory(new CategoryRequest(name, null));
+    }
+
+    @Transactional
+    public Category createForProductInCompany(Long companyId, String name) {
+        if (categoryRepository.existsByNormalizedName(companyId, name, 0)) {
+            throw new CategoryNameConflictException();
+        }
+        var company = companyRepository.findByIdAndActiveTrue(companyId)
+                .orElseThrow(() -> new NotFoundException("Empresa não encontrada"));
+        Category category = Category.builder()
+                .name(name)
+                .company(company)
+                .build();
+        return categoryRepository.save(category);
     }
 
     private Category createCategory(CategoryRequest request) {
@@ -61,8 +77,11 @@ public class CategoryService {
 
     @Transactional(readOnly = true)
     public List<CategoryResponse> findAll() {
-        Long companyId = currentUserService.getCurrentCompanyId();
+        return findAllByCompanyId(currentUserService.getCurrentCompanyId());
+    }
 
+    @Transactional(readOnly = true)
+    public List<CategoryResponse> findAllByCompanyId(Long companyId) {
         return categoryRepository
                 .findAllByCompanyIdAndActiveTrueOrderByNameAsc(companyId)
                 .stream()
@@ -112,7 +131,11 @@ public class CategoryService {
     }
 
     public Category lockActiveCategory(Long id) {
-        return categoryRepository.findOneByIdAndCompanyIdAndActiveTrue(id, currentUserService.getCurrentCompanyId())
+        return lockActiveCategoryInCompany(currentUserService.getCurrentCompanyId(), id);
+    }
+
+    public Category lockActiveCategoryInCompany(Long companyId, Long id) {
+        return categoryRepository.findOneByIdAndCompanyIdAndActiveTrue(id, companyId)
                 .orElseThrow(() -> new NotFoundException("Categoria não encontrada"));
     }
 

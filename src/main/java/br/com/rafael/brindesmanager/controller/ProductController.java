@@ -34,14 +34,16 @@ public class ProductController {
     }
 
     @GetMapping("/editor/{id}")
-    public ProductEditorService.Product edit(@PathVariable long id) {
-        return editor.read(id);
+    public ProductEditorService.Product edit(@PathVariable long id,
+                                             @RequestParam(required = false) Long companyId) {
+        return companyId == null ? editor.read(id) : editor.readForCompany(companyId, id);
     }
 
     @PutMapping("/editor/{id}")
     public ProductEditorService.Product updateFull(@PathVariable long id,
+                                                    @RequestParam(required = false) Long companyId,
                                                     @Valid @RequestBody ProductEditorService.Request request) {
-        return editor.update(id, request);
+        return companyId == null ? editor.update(id, request) : editor.updateForCompany(companyId, id, request);
     }
 
     @PostMapping("/seo/suggest")
