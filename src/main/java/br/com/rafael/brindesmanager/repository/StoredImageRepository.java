@@ -11,11 +11,17 @@ import java.util.Optional;
 
 public interface StoredImageRepository extends JpaRepository<StoredImage, Long> {
 
+    Optional<StoredImage> findByIdAndDeletedAtIsNull(Long id);
+
     Optional<StoredImage> findByIdAndCompanyIdAndDeletedAtIsNull(Long id, Long companyId);
 
     Optional<StoredImage> findFirstByCompanyIdAndPublicUrlAndDeletedAtIsNull(Long companyId, String publicUrl);
 
+    Optional<StoredImage> findFirstByPublicUrlAndSharedTrueAndDeletedAtIsNull(String publicUrl);
+
     List<StoredImage> findAllByCompanyIdAndPublicUrlInAndDeletedAtIsNull(Long companyId, Collection<String> publicUrls);
+
+    List<StoredImage> findAllByPublicUrlInAndDeletedAtIsNull(Collection<String> publicUrls);
 
     @Query("select coalesce(sum(i.sizeBytes), 0) from StoredImage i where i.deletedAt is null")
     long sumActiveBytesGlobal();

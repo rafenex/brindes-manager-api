@@ -1,6 +1,6 @@
 package br.com.rafael.brindesmanager.controller;
 
-import br.com.rafael.brindesmanager.security.CurrentUserService;
+import br.com.rafael.brindesmanager.security.CatalogAccessResolver;
 import br.com.rafael.brindesmanager.repository.CatalogQueryRepository.Sort;
 import br.com.rafael.brindesmanager.repository.CatalogQueryRepository.SortField;
 import br.com.rafael.brindesmanager.service.CatalogQueryService;
@@ -18,7 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 @RestController
 @RequiredArgsConstructor
 public class CatalogController {
-    private final CurrentUserService currentUser;
+    private final CatalogAccessResolver accessResolver;
     private final CatalogQueryService catalog;
 
     @GetMapping("/api/catalog")
@@ -31,17 +31,14 @@ public class CatalogController {
                                                           @RequestParam(required = false) Long supplierId,
                                                           @RequestParam(required = false) Long categoryId,
                                                           @RequestParam(required = false) String sort,
-                                                          @RequestParam(required = false) String direction) {
-        if (sort != null || direction != null) {
-            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                    .body(catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source, priced,
-                            orderSelection, supplierId, categoryId, catalogSort(sort, direction)));
-        }
+                                                          @RequestParam(required = false) String direction,
+                                                          @RequestParam(required = false) Long companyId) {
+        long targetCompanyId = accessResolver.resolveCompanyId(companyId);
+        boolean includeSharingDetails = accessResolver.isSuperAdmin();
+        Sort resolvedSort = (sort != null || direction != null) ? catalogSort(sort, direction) : Sort.DEFAULT;
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(orderSelection || supplierId != null || categoryId != null
-                        ? catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source, priced,
-                                orderSelection, supplierId, categoryId)
-                        : catalog.read(currentUser.getCurrentCompanyId(), page, size, q, source, priced));
+                .body(catalog.read(targetCompanyId, page, size, q, source, priced,
+                        orderSelection, supplierId, categoryId, resolvedSort, includeSharingDetails));
     }
 
     private Sort catalogSort(String sort, String direction) {

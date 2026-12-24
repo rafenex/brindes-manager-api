@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 public class CatalogQueryRepository {
     public static final String PRODUCT_DESCRIPTION = """
             coalesce(case when nullif(btrim(cp.display_description), '') is not null then cp.display_description end,
+            case when nullif(btrim(p.shared_description), '') is not null then p.shared_description end,
             p.description, case when p.source = 'XBZ' then (
                 select v.description from catalog_variants v
                 where v.product_id = p.id and v.active and v.external_code is not null
@@ -25,15 +26,27 @@ public class CatalogQueryRepository {
             ) end)
             """;
 
+    public static final String PRODUCT_NAME = "coalesce(nullif(btrim(cp.display_name), ''), nullif(btrim(p.shared_name), ''), p.name, p.reference)";
+
+    public record LinkedCompany(Long id, String name, String code, boolean published) {}
+
     public record Group(Long id, String source, String reference, String name, String description,
                         Boolean active, Long categoryId, String categoryName,
                         BigDecimal markupPercent, List<String> imageUrls, boolean categoryActive,
-                        BigDecimal salePrice, boolean ownSitePublished) {
+                        BigDecimal salePrice, boolean ownSitePublished, String sharingScope) {
+        public Group(Long id, String source, String reference, String name, String description,
+                     Boolean active, Long categoryId, String categoryName,
+                     BigDecimal markupPercent, List<String> imageUrls, boolean categoryActive,
+                     BigDecimal salePrice, boolean ownSitePublished) {
+            this(id, source, reference, name, description, active, categoryId, categoryName,
+                    markupPercent, imageUrls, categoryActive, salePrice, ownSitePublished, "EXCLUSIVE");
+        }
+
         public Group(Long id, String source, String reference, String name, String description,
                      Boolean active, Long categoryId, String categoryName,
                      BigDecimal markupPercent, List<String> imageUrls, boolean categoryActive, BigDecimal salePrice) {
             this(id, source, reference, name, description, active, categoryId, categoryName,
-                    markupPercent, imageUrls, categoryActive, salePrice, false);
+                    markupPercent, imageUrls, categoryActive, salePrice, false, "EXCLUSIVE");
         }
     }
 
@@ -79,11 +92,13 @@ public class CatalogQueryRepository {
             """;
     private static final String SELECT_GROUP = """
             select p.id, p.source, coalesce(cp.display_reference, p.reference) as reference,
-                   coalesce(cp.display_name, p.name, p.reference) as display_name,
+                   """ + PRODUCT_NAME + """
+                   as display_name,
                    """ + PRODUCT_DESCRIPTION + """
-                   as description, p.active, c.id as category_id, c.name as category_name,
-                   cp.markup_percent, cp.sale_price, cp.own_site_published, c.active as category_active,
-                   case when cp.image_urls is not null then array(select jsonb_array_elements_text(cp.image_urls)) end as images
+                   as description, (p.active and cp.active) as active, c.id as category_id, c.name as category_name,
+                   cp.markup_percent, cp.sale_price, cp.own_site_published, p.sharing_scope, c.active as category_active,
+                   case when coalesce(cp.image_urls, p.image_urls) is not null
+                        then array(select jsonb_array_elements_text(coalesce(cp.image_urls, p.image_urls))) end as images
             """;
 
     private final JdbcTemplate jdbc;
@@ -139,7 +154,8 @@ public class CatalogQueryRepository {
                 , matching as (
                     select p.id,
                            coalesce(cp.display_reference, p.reference) as reference,
-                           coalesce(cp.display_name, p.name, p.reference) as display_name
+                           """ + PRODUCT_NAME + """
+                           as display_name
                            """ + sortProjection(sort.field(), activeOnly) + """
                 """ + FROM + filter.sql() + """
                 ), page as (
@@ -191,7 +207,38 @@ public class CatalogQueryRepository {
         return new Group(id, rs.getString("source"), rs.getString("reference"), rs.getString("display_name"),
                 rs.getString("description"), rs.getBoolean("active"), rs.getObject("category_id", Long.class),
                 rs.getString("category_name"), rs.getBigDecimal("markup_percent"), imageUrls(rs),
-                rs.getBoolean("category_active"), rs.getBigDecimal("sale_price"), rs.getBoolean("own_site_published"));
+                rs.getBoolean("category_active"), rs.getBigDecimal("sale_price"), rs.getBoolean("own_site_published"),
+                rs.getString("sharing_scope"));
+    }
+
+    public java.util.Map<Long, List<LinkedCompany>> linkedCompaniesByProductIds(List<Long> productIds) {
+        if (productIds == null || productIds.isEmpty()) {
+            return java.util.Map.of();
+        }
+        Long[] ids = productIds.toArray(Long[]::new);
+        var map = new java.util.HashMap<Long, List<LinkedCompany>>();
+        jdbc.query(connection -> {
+            var statement = connection.prepareStatement("""
+                    select cp.product_id, c.id as company_id, c.name as company_name, c.code as company_code,
+                           cp.own_site_published
+                    from catalog_company_products cp
+                    join companies c on c.id = cp.company_id and c.active = true
+                    where cp.product_id = any (?) and cp.active = true
+                    order by cp.product_id, lower(c.name), c.id
+                    """);
+            statement.setArray(1, connection.createArrayOf("bigint", ids));
+            return statement;
+        }, rs -> {
+            long productId = rs.getLong("product_id");
+            map.computeIfAbsent(productId, ignored -> new ArrayList<>())
+                    .add(new LinkedCompany(
+                            rs.getLong("company_id"),
+                            rs.getString("company_name"),
+                            rs.getString("company_code"),
+                            rs.getBoolean("own_site_published")
+                    ));
+        });
+        return map;
     }
 
     public List<GroupVariant> variants(long company, List<Group> groups) {
@@ -212,15 +259,15 @@ public class CatalogQueryRepository {
                            case when cv.simple then coalesce(cp.display_reference, p.reference)
                                 when cv.edited then coalesce(cv.display_reference, cp.display_reference, p.reference)
                                 else v.reference end as reference,
-                           case when cv.simple or v.external_code is null then coalesce(cp.display_name, p.name, v.name)
+                           case when cv.simple or v.external_code is null then coalesce(nullif(btrim(cp.display_name), ''), nullif(btrim(p.shared_name), ''), p.name, v.name)
                                 else v.name end as name, v.description,
                            case when cv.edited then cv.color else v.primary_color end as primary_color,
                            v.secondary_color, v.source_category,
-                           case when cv.simple and cp.image_urls is not null then cp.image_urls->>0
-                                when cv.image_urls is null then v.image_url else cv.image_urls->>0 end as image_url,
-                           case when cv.simple and cp.image_urls is not null then array(select jsonb_array_elements_text(cp.image_urls))
-                                when cv.image_urls is null and v.image_url is not null then array[v.image_url]
-                                else array(select jsonb_array_elements_text(cv.image_urls)) end as images, cv.size,
+                           case when cv.simple and coalesce(cp.image_urls, p.image_urls) is not null then coalesce(cp.image_urls, p.image_urls)->>0
+                                when coalesce(cv.image_urls, v.image_urls) is null then v.image_url else coalesce(cv.image_urls, v.image_urls)->>0 end as image_url,
+                           case when cv.simple and coalesce(cp.image_urls, p.image_urls) is not null then array(select jsonb_array_elements_text(coalesce(cp.image_urls, p.image_urls)))
+                                when coalesce(cv.image_urls, v.image_urls) is null and v.image_url is not null then array[v.image_url]
+                                else array(select jsonb_array_elements_text(coalesce(cv.image_urls, v.image_urls))) end as images, cv.size,
                            v.height, v.width, v.depth, v.weight_grams, v.active,
                            cv.source_price, cp.sale_price, cv.confirmation_status, cv.simple,
                            s.name as supplier_name, cv.commercial_name, v.reference as source_reference,
@@ -279,12 +326,17 @@ public class CatalogQueryRepository {
         var conditions = new ArrayList<String>();
         var arguments = new ArrayList<Object>();
         conditions.add("""
-                ((p.source = 'MANUAL' and p.owner_company_id = ?)
-                 or (p.source = 'XBZ' and vv.product_id is not null))
+                ((p.source = 'MANUAL' and ((p.owner_company_id = ? and (p.sharing_scope = 'EXCLUSIVE' or cp.active = true))
+                  or (cp.active = true and exists (
+                      select 1 from catalog_product_shares s
+                      where s.product_id = p.id and s.company_id = ? and s.active = true
+                  ))))
+                 or (p.source = 'XBZ' and cp.active = true and vv.product_id is not null))
                 """);
         arguments.add(company);
+        arguments.add(company);
         if (activeOnly) {
-            conditions.add("p.active");
+            conditions.add("p.active and cp.active");
             conditions.add("coalesce(vv.has_active, false)");
         }
         if (supplierId != null) {
@@ -298,7 +350,8 @@ public class CatalogQueryRepository {
         }
         if (query != null && !query.isBlank()) {
             conditions.add("""
-                    (strpos(lower(coalesce(cp.display_name, p.name, p.reference)), lower(?)) > 0
+                    (strpos(lower(""" + PRODUCT_NAME + """
+                    ), lower(?)) > 0
                      or strpos(lower(coalesce(cp.display_reference, p.reference)), lower(?)) > 0
                      or exists (select 1 from catalog_variants sv
                                 join catalog_company_variants scv on scv.variant_id = sv.id

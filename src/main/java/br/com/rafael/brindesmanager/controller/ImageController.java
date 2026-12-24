@@ -2,6 +2,7 @@ package br.com.rafael.brindesmanager.controller;
 
 import br.com.rafael.brindesmanager.dto.response.StorageUsageResponse;
 import br.com.rafael.brindesmanager.dto.response.StoredImageResponse;
+import br.com.rafael.brindesmanager.security.CatalogAccessResolver;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import br.com.rafael.brindesmanager.service.ImageContentService;
 import br.com.rafael.brindesmanager.service.ImageStorageService;
@@ -23,6 +24,7 @@ public class ImageController {
     private final ImageStorageService imageStorageService;
     private final ImageContentService imageContentService;
     private final CurrentUserService currentUserService;
+    private final CatalogAccessResolver accessResolver;
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     @ResponseStatus(HttpStatus.CREATED)
@@ -64,6 +66,6 @@ public class ImageController {
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void delete(@PathVariable long id) {
-        imageStorageService.deleteById(currentUserService.getCurrentCompanyId(), id);
+        imageStorageService.deleteById(currentUserService.getCurrentCompanyId(), id, accessResolver.isSuperAdmin());
     }
 }

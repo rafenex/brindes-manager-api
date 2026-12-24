@@ -3,6 +3,7 @@ package br.com.rafael.brindesmanager.controller;
 import br.com.rafael.brindesmanager.dto.request.SupplierRequest;
 import br.com.rafael.brindesmanager.dto.request.UpdateSupplierStatusRequest;
 import br.com.rafael.brindesmanager.dto.response.SupplierResponse;
+import br.com.rafael.brindesmanager.security.CatalogAccessResolver;
 import br.com.rafael.brindesmanager.service.SupplierService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -17,6 +18,7 @@ import java.util.List;
 public class SupplierController {
 
     private final SupplierService service;
+    private final CatalogAccessResolver accessResolver;
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
@@ -25,8 +27,11 @@ public class SupplierController {
     }
 
     @GetMapping
-    public List<SupplierResponse> findAll() {
-        return service.findAll();
+    public List<SupplierResponse> findAll(@RequestParam(required = false) Long companyId) {
+        if (companyId == null) {
+            return service.findAll();
+        }
+        return service.findAllByCompanyId(accessResolver.resolveCompanyId(companyId));
     }
 
     @GetMapping("/{id}")

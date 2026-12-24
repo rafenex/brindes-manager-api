@@ -57,6 +57,7 @@ public class SecurityConfig {
                         ).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/integrations/gmail/oauth/callback").permitAll()
                         .requestMatchers("/api/system-admin", "/api/system-admin/**").hasRole("SUPER_ADMIN")
+                        .requestMatchers("/api/catalog/shares", "/api/catalog/shares/**").hasRole("SUPER_ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/images/managed-content", "/api/images/variant-photo/**").authenticated()
                         .requestMatchers("/api/images", "/api/images/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
                         .requestMatchers("/api/integrations/gmail", "/api/integrations/gmail/**").hasAnyRole("ADMIN", "SUPER_ADMIN")
@@ -80,7 +81,7 @@ public class SecurityConfig {
                         new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED),
                         request -> request.getRequestURI().substring(request.getContextPath().length())
                                 .matches("/api/users/[^/]+|/api/suppliers/[^/]+/xbz/catalog/sync"
-                                        + "|/api/xbz/catalog|/api/catalog"
+                                        + "|/api/xbz/catalog|/api/catalog|/api/catalog/shares(?:/.*)?"
                                         + "|/api/notifications(?:/.*)?|/api/system-admin(?:/.*)?|/api/images(?:/.*)?"))
                         .defaultAuthenticationEntryPointFor(new Http403ForbiddenEntryPoint(), request -> true))
                 .authenticationProvider(authenticationProvider())

@@ -64,10 +64,10 @@ public class XbzCatalogWriteRepository {
             groupCategories.putIfAbsent(variant.groupReference().toLowerCase(Locale.ROOT), category);
         }
         jdbc.batchUpdate("""
-                insert into catalog_products (owner_company_id, source, reference, name, active)
-                values (null, 'XBZ', ?, nullif(?, ''), true)
+                insert into catalog_products (owner_company_id, source, sharing_scope, reference, name, active)
+                values (null, 'XBZ', 'SHARED', ?, nullif(?, ''), true)
                 on conflict (lower(reference)) where source = 'XBZ'
-                do update set name = excluded.name, active = true, updated_at = now()
+                do update set name = excluded.name, sharing_scope = 'SHARED', active = true, updated_at = now()
                 """, products.entrySet(), BATCH_SIZE, (statement, item) -> {
             statement.setString(1, item.getKey());
             statement.setString(2, item.getValue());
@@ -118,6 +118,20 @@ public class XbzCatalogWriteRepository {
                     """);
             statement.setLong(1, company);
             statement.setArray(2, connection.createArrayOf("text", codes));
+            return statement;
+        });
+        jdbc.update(connection -> {
+            var statement = connection.prepareStatement("""
+                    insert into catalog_product_shares (product_id, company_id, active, granted_at)
+                    select distinct v.product_id, ?, true, now()
+                    from catalog_variants v
+                    join catalog_company_products cp on cp.product_id = v.product_id and cp.company_id = ? and cp.active = true
+                    where v.external_code = any (?)
+                    on conflict (product_id, company_id) do nothing
+                    """);
+            statement.setLong(1, company);
+            statement.setLong(2, company);
+            statement.setArray(3, connection.createArrayOf("text", codes));
             return statement;
         });
         syncCategories(company, groupCategories);

@@ -5,6 +5,7 @@ import br.com.rafael.brindesmanager.exception.BusinessException;
 import br.com.rafael.brindesmanager.exception.NotFoundException;
 import br.com.rafael.brindesmanager.exception.ProductReferenceConflictException;
 import br.com.rafael.brindesmanager.repository.CatalogQueryRepository;
+import br.com.rafael.brindesmanager.security.CatalogAccessResolver;
 import br.com.rafael.brindesmanager.security.CurrentUserService;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -49,12 +50,23 @@ public class ProductEditorService {
                           @Size(max = 200) String seoSlug,
                           Boolean seoTitleCustom,
                           Boolean seoDescriptionCustom,
-                          Boolean seoSlugCustom) {
+                          Boolean seoSlugCustom,
+                          String editTarget) {
+        public Request(String reference, String name, String description, Long categoryId, Long supplierId, String newCategoryName,
+                       BigDecimal salePrice, BigDecimal sourcePrice, List<String> imageUrls, Long simpleVariantId,
+                       Long simpleStock, String revision, List<VariantRequest> variants,
+                       String seoTitle, String seoDescription, String seoSlug,
+                       Boolean seoTitleCustom, Boolean seoDescriptionCustom, Boolean seoSlugCustom) {
+            this(reference, name, description, categoryId, supplierId, newCategoryName, salePrice, sourcePrice, imageUrls,
+                    simpleVariantId, simpleStock, revision, variants, seoTitle, seoDescription, seoSlug,
+                    seoTitleCustom, seoDescriptionCustom, seoSlugCustom, null);
+        }
+
         public Request(String reference, String name, String description, Long categoryId, Long supplierId, String newCategoryName,
                        BigDecimal salePrice, BigDecimal sourcePrice, List<String> imageUrls, Long simpleVariantId,
                        Long simpleStock, String revision, List<VariantRequest> variants) {
             this(reference, name, description, categoryId, supplierId, newCategoryName, salePrice, sourcePrice, imageUrls,
-                    simpleVariantId, simpleStock, revision, variants, null, null, null, null, null, null);
+                    simpleVariantId, simpleStock, revision, variants, null, null, null, null, null, null, null);
         }
     }
 
@@ -75,18 +87,32 @@ public class ProductEditorService {
                           String revision,
                           String seoTitle, String seoDescription, String seoSlug,
                           boolean seoTitleCustom, boolean seoDescriptionCustom, boolean seoSlugCustom,
-                          boolean seoSlugLocked) {}
+                          boolean seoSlugLocked,
+                          String sharingScope, boolean shared, boolean canEditCore) {
+        public Product(long id, String source, String reference, String name, String description, Long categoryId, Long supplierId,
+                       BigDecimal salePrice, BigDecimal sourcePrice, BigDecimal markupPercent,
+                       List<String> imageUrls, Variant simpleVariant, List<Variant> variants,
+                       String revision,
+                       String seoTitle, String seoDescription, String seoSlug,
+                       boolean seoTitleCustom, boolean seoDescriptionCustom, boolean seoSlugCustom,
+                       boolean seoSlugLocked) {
+            this(id, source, reference, name, description, categoryId, supplierId, salePrice, sourcePrice, markupPercent,
+                    imageUrls, simpleVariant, variants, revision, seoTitle, seoDescription, seoSlug,
+                    seoTitleCustom, seoDescriptionCustom, seoSlugCustom, seoSlugLocked, "EXCLUSIVE", false, true);
+        }
+    }
 
     private record Row(long id, String source, String reference, String name, String description, Long categoryId, Long supplierId,
                        BigDecimal salePrice, String imageUrls, String updatedAt,
                        String seoTitle, String seoDescription, String seoSlug,
                        boolean seoTitleCustom, boolean seoDescriptionCustom, boolean seoSlugCustom,
-                       boolean seoSlugLocked) {}
+                       boolean seoSlugLocked, String sharingScope, Long ownerCompanyId) {}
     private record Option(Variant variant, boolean simple) {}
 
     private final JdbcTemplate jdbc;
     private final ObjectMapper mapper;
     private final CurrentUserService currentUser;
+    private final CatalogAccessResolver accessResolver;
     private final CategoryService categories;
     private final ManualProductService manualProducts;
     private final CatalogPricingService pricing;
@@ -116,6 +142,11 @@ public class ProductEditorService {
         return read(currentUser.getCurrentCompanyId(), id);
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Product readForCompany(Long requestedCompanyId, long id) {
+        return read(accessResolver.resolveCompanyId(requestedCompanyId), id);
+    }
+
     @Transactional
     public Product create(Request request) {
         if (request.simpleVariantId() != null || request.variants().stream().anyMatch(v -> v.id() != null)) {
@@ -143,6 +174,11 @@ public class ProductEditorService {
         return save(currentUser.getCurrentCompanyId(), id, request, false);
     }
 
+    @Transactional
+    public Product updateForCompany(Long requestedCompanyId, long id, Request request) {
+        return save(accessResolver.resolveCompanyId(requestedCompanyId), id, request, false);
+    }
+
     private Product save(long company, long id, Request request, boolean creating) {
         pricing.lockCompany(company);
         Row current = product(company, id, true);
@@ -152,15 +188,21 @@ public class ProductEditorService {
                     "O produto mudou. Recarregue o formulário antes de salvar.");
         }
         boolean manual = "MANUAL".equals(current.source());
+        boolean shared = "SHARED".equals(current.sharingScope());
+        boolean coreEditRequested = "CORE".equalsIgnoreCase(clean(request.editTarget()));
+        if (shared && coreEditRequested) {
+            accessResolver.requireSuperAdmin();
+        }
+        boolean updateExclusiveBase = manual && !shared && Objects.equals(current.ownerCompanyId(), company);
         if (manual) {
             requireManualFields(request);
         }
         long supplier = manual ? suppliers.requireActiveSupplier(company, request.supplierId()) : current.supplierId();
-        Long categoryId = resolveCategory(request, current.categoryId());
+        Long categoryId = resolveCategory(company, request, current.categoryId());
         String reference = request.reference().strip();
         String name = request.name().strip();
         String gallery = encodeUrls(request.imageUrls());
-        if (manual) {
+        if (updateExclusiveBase) {
             try {
                 jdbc.update("""
                         update catalog_products set reference = ?, name = ?, description = ?, category_id = ?, updated_at = now()
@@ -168,6 +210,15 @@ public class ProductEditorService {
                         """, reference, name, request.description(), categoryId, id, company);
             } catch (DuplicateKeyException conflict) {
                 throw new ProductReferenceConflictException(reference);
+            }
+        } else if (shared && coreEditRequested) {
+            jdbc.update("""
+                    update catalog_products
+                    set shared_name = ?, shared_description = ?, image_urls = cast(? as jsonb), updated_at = now()
+                    where id = ?
+                    """, name, request.description(), gallery, id);
+            if (request.imageUrls() != null && !request.imageUrls().isEmpty()) {
+                imageStorageService.markUrlsAsShared(request.imageUrls());
             }
         }
         String categoryName = categoryName(company, categoryId);
@@ -240,21 +291,28 @@ public class ProductEditorService {
             slugCustom = false;
         }
 
+        boolean clearLocalDisplay = updateExclusiveBase || (shared && coreEditRequested);
+        boolean writeLocalGallery = !(shared && coreEditRequested);
         jdbc.update("""
                 update catalog_company_products
-                set supplier_id = ?, display_reference = ?, display_name = ?,
-                    display_description = case when ? then null when ? then ? else display_description end, category_id = ?,
+                set supplier_id = ?,
+                    display_reference = ?,
+                    display_name = ?,
+                    display_description = case when ? then null when ? then ? else display_description end,
+                    category_id = ?,
                     category_overridden = case when category_id is distinct from ? then true else category_overridden end,
-                    sale_price = ?, markup_percent = case when sale_price is distinct from ? then null else markup_percent end,
-                    image_urls = cast(? as jsonb),
+                    sale_price = ?,
+                    markup_percent = case when sale_price is distinct from ? then null else markup_percent end,
+                    image_urls = case when ? then cast(? as jsonb) else image_urls end,
                     seo_title = ?, seo_description = ?, seo_slug = ?,
                     seo_title_custom = ?, seo_description_custom = ?, seo_slug_custom = ?,
                     updated_at = now()
                 where company_id = ? and product_id = ?
-                """, supplier, manual ? null : reference, manual ? null : name, manual,
+                """, supplier, clearLocalDisplay ? null : reference, clearLocalDisplay ? null : name, clearLocalDisplay,
                 !Objects.equals(Objects.toString(current.description(), ""), Objects.toString(request.description(), "")),
                 Objects.toString(request.description(), ""),
-                manual ? null : categoryId, manual ? null : categoryId, request.salePrice(), request.salePrice(), gallery,
+                categoryId, categoryId, request.salePrice(), request.salePrice(),
+                writeLocalGallery, gallery,
                 finalSeoTitle, finalSeoDescription, finalSeoSlug,
                 titleCustom, descriptionCustom, slugCustom,
                 company, id);
@@ -337,17 +395,17 @@ public class ProductEditorService {
         }
     }
 
-    private Long resolveCategory(Request request, Long current) {
+    private Long resolveCategory(long company, Request request, Long current) {
         String name = clean(request.newCategoryName());
         if (name != null) {
             if (request.categoryId() != null) {
                 throw new BusinessException("Selecione uma categoria ou informe um nome novo");
             }
-            return categories.createForProduct(name).getId();
+            return categories.createForProductInCompany(company, name).getId();
         }
         Long id = request.categoryId();
         if (id != null && !id.equals(current)) {
-            categories.lockActiveCategory(id);
+            categories.lockActiveCategoryInCompany(company, id);
         }
         return id;
     }
@@ -431,35 +489,43 @@ public class ProductEditorService {
                 seoSlug = suggested.seoSlug();
             }
         }
+        String scope = product.sharingScope() == null ? "EXCLUSIVE" : product.sharingScope();
+        boolean shared = "SHARED".equals(scope);
+        boolean canEditCore = accessResolver.isSuperAdmin() || !shared;
         return new Product(id, product.source(), product.reference(), product.name(), product.description(),
                 product.categoryId(), product.supplierId(), product.salePrice(), origin, CatalogPricingService.calculateMarkup(origin, product.salePrice()),
                 images, simple == null ? null : simple.variant(),
                 simple == null ? options.stream().map(Option::variant).toList() : List.of(), revision(product, options),
                 seoTitle, seoDescription, seoSlug,
                 product.seoTitleCustom(), product.seoDescriptionCustom(), product.seoSlugCustom(),
-                product.seoSlugLocked());
+                product.seoSlugLocked(), scope, shared, canEditCore);
     }
 
     private Row product(long company, long id, boolean lock) {
         return jdbc.query("""
                 select p.id, p.source, coalesce(cp.display_reference, p.reference) as reference,
-                       coalesce(cp.display_name, p.name, p.reference) as name,
+                       """ + CatalogQueryRepository.PRODUCT_NAME + """
+                       as name,
                        """ + CatalogQueryRepository.PRODUCT_DESCRIPTION + """
                        as description,
-                       coalesce(cp.category_id, p.category_id) as category_id, cp.supplier_id, cp.sale_price, cp.image_urls, cp.updated_at,
+                       coalesce(cp.category_id, p.category_id) as category_id, cp.supplier_id, cp.sale_price,
+                       coalesce(cp.image_urls, p.image_urls) as image_urls, cp.updated_at,
                        cp.seo_title, cp.seo_description, cp.seo_slug,
                        cp.seo_title_custom, cp.seo_description_custom, cp.seo_slug_custom,
-                       false as seo_slug_locked
+                       false as seo_slug_locked, p.sharing_scope, p.owner_company_id
                 from catalog_company_products cp join catalog_products p on p.id = cp.product_id
-                where cp.company_id = ? and p.id = ? and p.active
-                  and (p.owner_company_id = cp.company_id or p.owner_company_id is null)
+                where cp.company_id = ? and p.id = ? and p.active and cp.active
+                  and (p.owner_company_id = cp.company_id or p.owner_company_id is null or exists (
+                      select 1 from catalog_product_shares s
+                      where s.product_id = p.id and s.company_id = cp.company_id and s.active = true
+                  ))
                 """ + (lock ? " for update of cp" : ""), (rs, row) -> new Row(rs.getLong("id"), rs.getString("source"),
                 rs.getString("reference"), rs.getString("name"), rs.getString("description"),
                 rs.getObject("category_id", Long.class), rs.getLong("supplier_id"), rs.getBigDecimal("sale_price"), rs.getString("image_urls"),
                 rs.getString("updated_at"),
                 rs.getString("seo_title"), rs.getString("seo_description"), rs.getString("seo_slug"),
                 rs.getBoolean("seo_title_custom"), rs.getBoolean("seo_description_custom"), rs.getBoolean("seo_slug_custom"),
-                rs.getBoolean("seo_slug_locked")),
+                rs.getBoolean("seo_slug_locked"), rs.getString("sharing_scope"), rs.getObject("owner_company_id", Long.class)),
                 company, id).stream().findFirst().orElseThrow(() -> new NotFoundException("Produto não encontrado"));
     }
 
@@ -476,7 +542,7 @@ public class ProductEditorService {
                 select v.id, v.external_code is not null as integrated, cv.simple,
                        case when cv.edited then cv.display_reference else v.reference end as reference,
                        case when cv.edited then cv.color else v.primary_color end as color,
-                       cv.size, cv.source_price, cv.image_urls, v.image_url, cv.commercial_name,
+                       cv.size, cv.source_price, coalesce(cv.image_urls, v.image_urls) as image_urls, v.image_url, cv.commercial_name,
                        case when cv.confirmation_status = 'CONFIRMED_ABSENT' then 0
                             when cv.stock_reported_in_latest then greatest(cv.source_stock, 0) end as stock
                 from catalog_variants v join catalog_company_variants cv on cv.variant_id = v.id

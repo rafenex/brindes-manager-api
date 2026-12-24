@@ -5,6 +5,7 @@ import lombok.*;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 
 @Entity
 @Table(name = "catalog_company_products")
@@ -31,6 +32,12 @@ public class CatalogCompanyProduct {
     @Column(name = "markup_percent", precision = 50, scale = 24)
     private BigDecimal markupPercent;
 
+    @Column(nullable = false)
+    private Boolean active;
+
+    @Column(name = "unlinked_at")
+    private OffsetDateTime unlinkedAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
@@ -38,6 +45,9 @@ public class CatalogCompanyProduct {
 
     @PrePersist
     public void prePersist() {
+        if (this.active == null) {
+            this.active = true;
+        }
         this.createdAt = LocalDateTime.now();
     }
 

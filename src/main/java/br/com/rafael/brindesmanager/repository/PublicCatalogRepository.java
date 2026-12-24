@@ -37,19 +37,29 @@ public class PublicCatalogRepository {
 
     public record ProductPage(List<PublicProductCard> items, int page, int size, long totalItems) {}
 
+    private static final String PRODUCT_ACCESS_CLAUSE = """
+            and cp.active = true
+            and (p.owner_company_id is null
+                 or p.owner_company_id = cp.company_id
+                 or exists (
+                     select 1 from catalog_product_shares s
+                     where s.product_id = p.id and s.company_id = cp.company_id and s.active = true
+                 ))
+            """;
+
     private static final String PRODUCT_FIRST_IMAGE = """
             coalesce(
-                (select elem from jsonb_array_elements_text(cp.image_urls) as elem
+                (select elem from jsonb_array_elements_text(coalesce(cp.image_urls, p.image_urls)) as elem
                  where nullif(btrim(elem), '') is not null limit 1),
                 (select coalesce(
-                    (select ve from jsonb_array_elements_text(cv.image_urls) as ve
+                    (select ve from jsonb_array_elements_text(coalesce(cv.image_urls, v.image_urls)) as ve
                      where nullif(btrim(ve), '') is not null limit 1),
                     nullif(btrim(v.image_url), '')
                  )
                  from catalog_variants v
                  join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
                  where v.product_id = p.id and v.active and not cv.hidden
-                   and (nullif(btrim(v.image_url), '') is not null or cv.image_urls is not null)
+                   and (nullif(btrim(v.image_url), '') is not null or coalesce(cv.image_urls, v.image_urls) is not null)
                  order by v.id limit 1)
             )
             """;
@@ -70,10 +80,10 @@ public class PublicCatalogRepository {
     private static final String PRODUCT_PREVIEW_IMAGES = """
             case
                 when exists (
-                    select 1 from jsonb_array_elements_text(coalesce(cp.image_urls, '[]'::jsonb)) as elem
+                    select 1 from jsonb_array_elements_text(coalesce(cp.image_urls, p.image_urls, '[]'::jsonb)) as elem
                     where nullif(btrim(elem), '') is not null
                 ) then array[(
-                    select elem from jsonb_array_elements_text(cp.image_urls) as elem
+                    select elem from jsonb_array_elements_text(coalesce(cp.image_urls, p.image_urls)) as elem
                     where nullif(btrim(elem), '') is not null limit 1
                 )]
                 else coalesce((
@@ -82,7 +92,7 @@ public class PublicCatalogRepository {
                         select distinct on (""" + " " + VARIANT_COLOR_KEY + """
                         )
                                coalesce(
-                                   (select ve from jsonb_array_elements_text(cv.image_urls) as ve
+                                   (select ve from jsonb_array_elements_text(coalesce(cv.image_urls, v.image_urls)) as ve
                                     where nullif(btrim(ve), '') is not null limit 1),
                                    nullif(btrim(v.image_url), '')
                                ) as img,
@@ -92,7 +102,7 @@ public class PublicCatalogRepository {
                         from catalog_variants v
                         join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = cp.company_id
                         where v.product_id = p.id and v.active and not cv.hidden
-                          and (nullif(btrim(v.image_url), '') is not null or cv.image_urls is not null)
+                          and (nullif(btrim(v.image_url), '') is not null or coalesce(cv.image_urls, v.image_urls) is not null)
                         order by""" + " " + VARIANT_COLOR_KEY + """
                         , v.id
                         limit 4
@@ -136,7 +146,8 @@ public class PublicCatalogRepository {
                 with published as (
                     select p.id as product_id,
                            coalesce(cp.category_id, p.category_id) as category_id,
-                           coalesce(cp.display_name, p.name, p.reference) as display_name,
+                           """ + CatalogQueryRepository.PRODUCT_NAME + """
+                           as display_name,
                            """ + PRODUCT_FIRST_IMAGE + """
                            as product_image,
                            """ + PRODUCT_PREVIEW_IMAGES + """
@@ -146,7 +157,7 @@ public class PublicCatalogRepository {
                     where cp.company_id = ?
                       and cp.own_site_published = true
                       and p.active = true
-                      and (p.owner_company_id is null or p.owner_company_id = cp.company_id)
+                      """ + PRODUCT_ACCESS_CLAUSE + """
                 ),
                 category_fallback as (
                     select distinct on (pub.category_id)
@@ -188,7 +199,8 @@ public class PublicCatalogRepository {
         List<PublicProductCard> explicit = jdbc.query("""
                 select p.id,
                        coalesce(cp.display_reference, p.reference) as reference,
-                       coalesce(cp.display_name, p.name, p.reference) as display_name,
+                       """ + CatalogQueryRepository.PRODUCT_NAME + """
+                       as display_name,
                        c.id as category_id,
                        c.name as category_name,
                        """ + PRODUCT_FIRST_IMAGE + """
@@ -204,8 +216,9 @@ public class PublicCatalogRepository {
                   and cp.own_site_published = true
                   and cp.own_site_featured = true
                   and p.active = true
-                  and (p.owner_company_id is null or p.owner_company_id = cp.company_id)
-                order by cp.own_site_featured_order asc, lower(coalesce(cp.display_name, p.name, p.reference)) asc, p.id asc
+                  """ + PRODUCT_ACCESS_CLAUSE + """
+                order by cp.own_site_featured_order asc, lower(""" + CatalogQueryRepository.PRODUCT_NAME + """
+                ) asc, p.id asc
                 limit 16
                 """, (rs, row) -> new PublicProductCard(
                 rs.getLong("id"),
@@ -228,8 +241,7 @@ public class PublicCatalogRepository {
                 where cp.company_id = ?
                   and cp.own_site_published = true
                   and p.active = true
-                  and (p.owner_company_id is null or p.owner_company_id = cp.company_id)
-                """);
+                  """ + PRODUCT_ACCESS_CLAUSE);
         List<Object> args = new ArrayList<>();
         args.add(companyId);
 
@@ -241,7 +253,7 @@ public class PublicCatalogRepository {
             String like = "%" + query.trim().toLowerCase() + "%";
             where.append("""
                      and (
-                        lower(coalesce(cp.display_name, p.name, '')) like ?
+                        lower(coalesce(cp.display_name, p.shared_name, p.name, '')) like ?
                         or lower(coalesce(cp.display_reference, p.reference, '')) like ?
                         or exists (
                             select 1 from catalog_variants v
@@ -273,7 +285,8 @@ public class PublicCatalogRepository {
         List<PublicProductCard> items = jdbc.query("""
                 select p.id,
                        coalesce(cp.display_reference, p.reference) as reference,
-                       coalesce(cp.display_name, p.name, p.reference) as display_name,
+                       """ + CatalogQueryRepository.PRODUCT_NAME + """
+                       as display_name,
                        c.id as category_id,
                        c.name as category_name,
                        """ + PRODUCT_FIRST_IMAGE + """
@@ -286,7 +299,8 @@ public class PublicCatalogRepository {
                 join catalog_products p on p.id = cp.product_id
                 left join categories c on c.id = coalesce(cp.category_id, p.category_id) and c.company_id = cp.company_id and c.active = true
                 """ + where + """
-                order by lower(coalesce(cp.display_name, p.name, p.reference)), p.id
+                order by lower(""" + CatalogQueryRepository.PRODUCT_NAME + """
+                ), p.id
                 limit ? offset ?
                 """, (rs, row) -> new PublicProductCard(
                 rs.getLong("id"),
@@ -306,14 +320,16 @@ public class PublicCatalogRepository {
         var rows = jdbc.query("""
                 select p.id,
                        coalesce(cp.display_reference, p.reference) as reference,
-                       coalesce(cp.display_name, p.name, p.reference) as display_name,
+                       """ + CatalogQueryRepository.PRODUCT_NAME + """
+                       as display_name,
                        """ + CatalogQueryRepository.PRODUCT_DESCRIPTION + """
                        as description,
                        c.id as category_id,
                        c.name as category_name,
                        """ + PRODUCT_FIRST_IMAGE + """
                        as image_url,
-                       case when cp.image_urls is not null then array(select jsonb_array_elements_text(cp.image_urls)) end as images,
+                       case when coalesce(cp.image_urls, p.image_urls) is not null
+                            then array(select jsonb_array_elements_text(coalesce(cp.image_urls, p.image_urls))) end as images,
                        """ + PRODUCT_ESTIMATED_PRICE + """
                        as estimated_price
                 from catalog_company_products cp
@@ -323,8 +339,7 @@ public class PublicCatalogRepository {
                   and cp.product_id = ?
                   and cp.own_site_published = true
                   and p.active = true
-                  and (p.owner_company_id is null or p.owner_company_id = cp.company_id)
-                """, (rs, row) -> {
+                  """ + PRODUCT_ACCESS_CLAUSE, (rs, row) -> {
             List<PublicVariant> variants = variants(companyId, productId);
             List<String> gallery = consolidateImages(readArray(rs, "images"), rs.getString("image_url"), variants);
             String primaryImage = gallery.isEmpty() ? null : gallery.getFirst();
@@ -347,9 +362,9 @@ public class PublicCatalogRepository {
     public Optional<String> resolvePublishedVariantImageUrl(long companyId, long variantId) {
         var rows = jdbc.query("""
                 select coalesce(
-                           nullif(btrim(case when cv.image_urls is not null then cv.image_urls->>0 else null end), ''),
+                           nullif(btrim(case when coalesce(cv.image_urls, v.image_urls) is not null then coalesce(cv.image_urls, v.image_urls)->>0 else null end), ''),
                            nullif(btrim(v.image_url), ''),
-                           nullif(btrim(case when cp.image_urls is not null then cp.image_urls->>0 else null end), '')
+                           nullif(btrim(case when coalesce(cp.image_urls, p.image_urls) is not null then coalesce(cp.image_urls, p.image_urls)->>0 else null end), '')
                        ) as image_url
                 from catalog_variants v
                 join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
@@ -360,7 +375,7 @@ public class PublicCatalogRepository {
                   and not cv.hidden
                   and p.active = true
                   and cp.own_site_published = true
-                  and (p.owner_company_id is null or p.owner_company_id = cp.company_id)
+                  """ + PRODUCT_ACCESS_CLAUSE + """
                 limit 1
                 """, (rs, row) -> rs.getString("image_url"), companyId, variantId);
         return rows.stream()
@@ -380,8 +395,8 @@ public class PublicCatalogRepository {
                        v.width,
                        v.depth,
                        v.weight_grams,
-                       case when cv.image_urls is not null then cv.image_urls->>0 else v.image_url end as image_url,
-                       case when cv.image_urls is not null then array(select jsonb_array_elements_text(cv.image_urls)) end as images
+                       case when coalesce(cv.image_urls, v.image_urls) is not null then coalesce(cv.image_urls, v.image_urls)->>0 else v.image_url end as image_url,
+                       case when coalesce(cv.image_urls, v.image_urls) is not null then array(select jsonb_array_elements_text(coalesce(cv.image_urls, v.image_urls))) end as images
                 from catalog_variants v
                 join catalog_company_variants cv on cv.variant_id = v.id and cv.company_id = ?
                 where v.product_id = ?

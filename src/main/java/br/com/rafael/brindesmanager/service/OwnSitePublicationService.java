@@ -78,11 +78,14 @@ public class OwnSitePublicationService {
 
     private Target loadTarget(long companyId, long productId) {
         return jdbc.query("""
-                select p.id, p.active
+                select p.id, (p.active and cp.active) as active
                 from catalog_company_products cp
                 join catalog_products p on p.id = cp.product_id
-                where cp.company_id = ? and cp.product_id = ?
-                  and (p.owner_company_id is null or p.owner_company_id = cp.company_id)
+                where cp.company_id = ? and cp.product_id = ? and cp.active = true
+                  and (p.owner_company_id is null or p.owner_company_id = cp.company_id or exists (
+                      select 1 from catalog_product_shares s
+                      where s.product_id = p.id and s.company_id = cp.company_id and s.active = true
+                  ))
                 """, (rs, row) -> new Target(rs.getLong("id"), rs.getBoolean("active")), companyId, productId)
                 .stream()
                 .findFirst()

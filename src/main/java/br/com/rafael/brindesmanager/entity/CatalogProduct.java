@@ -41,6 +41,15 @@ public class CatalogProduct {
     @Column(nullable = false)
     private Boolean active;
 
+    @Column(name = "sharing_scope", nullable = false, length = 16)
+    private String sharingScope;
+
+    @Column(name = "shared_name", columnDefinition = "text")
+    private String sharedName;
+
+    @Column(name = "shared_description", columnDefinition = "text")
+    private String sharedDescription;
+
     @Column(nullable = false, updatable = false)
     private OffsetDateTime createdAt;
 
@@ -50,6 +59,9 @@ public class CatalogProduct {
     public void prePersist() {
         if (this.active == null) {
             this.active = true;
+        }
+        if (this.sharingScope == null) {
+            this.sharingScope = "XBZ".equals(this.source) ? "SHARED" : "EXCLUSIVE";
         }
         this.createdAt = OffsetDateTime.now();
     }

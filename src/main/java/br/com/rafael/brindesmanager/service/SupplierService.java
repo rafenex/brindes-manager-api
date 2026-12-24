@@ -27,7 +27,11 @@ public class SupplierService {
 
     @Transactional
     public List<SupplierResponse> findAll() {
-        long company = currentUser.getCurrentCompanyId();
+        return findAllByCompanyId(currentUser.getCurrentCompanyId());
+    }
+
+    @Transactional(readOnly = true)
+    public List<SupplierResponse> findAllByCompanyId(long company) {
         return repository.findAllByCompanyIdOrderByNameAsc(company)
                 .stream().map(this::toResponse).toList();
     }
